@@ -119,7 +119,52 @@ async def list_topics(
     search: str | None = None,
 ) -> list[dict]:
     """Return topics inside a forum group with unread counts per topic."""
-    raise NotImplementedError("TODO: implement list_topics")
+    from telethon.tl.functions.channels import GetForumTopicsRequest
+
+    client = _get_client(ctx)
+    entity = await client.get_entity(chat_id)
+
+    if not is_forum_group(entity):
+        raise ValueError(f"Chat {chat_id} is not a forum group")
+
+    results = []
+    offset_date = 0
+    offset_id = 0
+    offset_topic = 0
+
+    while True:
+        resp = await client(GetForumTopicsRequest(
+            channel=entity,
+            offset_date=offset_date,
+            offset_id=offset_id,
+            offset_topic=offset_topic,
+            limit=100,
+            q=search or "",
+        ))
+
+        msg_lookup = {m.id: m for m in resp.messages}
+
+        for topic in resp.topics:
+            if unread_only and topic.unread_count <= 0:
+                continue
+            top_msg = msg_lookup.get(topic.top_message)
+            results.append({
+                "topic_id": topic.id,
+                "title": topic.title,
+                "unread_count": topic.unread_count,
+                "last_message_date": top_msg.date.isoformat() if top_msg and top_msg.date else None,
+            })
+
+        if len(resp.topics) < 100:
+            break
+
+        last = resp.topics[-1]
+        last_msg = msg_lookup.get(last.top_message)
+        offset_topic = last.id
+        offset_id = last.top_message
+        offset_date = int(last_msg.date.timestamp()) if last_msg and last_msg.date else 0
+
+    return results
 
 
 @mcp.tool()
@@ -169,7 +214,25 @@ async def mark_as_read(
     topic_id: int | None = None,
 ) -> dict:
     """Mark an entire chat or a specific topic as read."""
-    raise NotImplementedError("TODO: implement mark_as_read")
+    from telethon.tl.functions.messages import ReadDiscussionRequest
+
+    client = _get_client(ctx)
+
+    if not topic_id:
+        await client.send_read_acknowledge(chat_id)
+        return {"success": True}
+
+    # Topic-level: get latest message ID, then mark via ReadDiscussionRequest
+    msgs = await client.get_messages(chat_id, reply_to=topic_id, limit=1)
+    if not msgs:
+        return {"success": True}
+
+    await client(ReadDiscussionRequest(
+        peer=chat_id,
+        msg_id=topic_id,
+        read_max_id=msgs[0].id,
+    ))
+    return {"success": True}
 
 
 @mcp.tool()
