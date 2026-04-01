@@ -9,7 +9,7 @@ import os
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
-from datetime import date
+from datetime import date, timedelta
 from typing import Literal, NotRequired, TypedDict
 
 from dotenv import load_dotenv
@@ -74,7 +74,32 @@ async def get_unread_chats(
     folder_id: int | None = None,
 ) -> list[dict]:
     """Return chats/channels/groups with unread messages."""
-    raise NotImplementedError("TODO: implement get_unread_chats")
+    client = _get_client(ctx)
+
+    kwargs = {"limit": None}
+    if folder_id is not None:
+        kwargs["folder"] = folder_id
+
+    dialogs = await client.get_dialogs(**kwargs)
+
+    results = []
+    for dialog in dialogs:
+        if dialog.unread_count <= 0:
+            continue
+        dtype = classify_chat(dialog)
+        if chat_type != "all" and dtype != chat_type:
+            continue
+        if not include_muted and is_muted(dialog):
+            continue
+        results.append({
+            "chat_id": dialog.id,
+            "title": dialog.title,
+            "type": dtype,
+            "unread_count": dialog.unread_count,
+            "last_message_date": dialog.date.isoformat() if dialog.date else None,
+        })
+
+    return results
 
 
 @mcp.tool()
@@ -108,7 +133,33 @@ async def get_messages(
     unread_only: bool = False,
 ) -> list[dict]:
     """Read messages from a chat or a specific topic."""
-    raise NotImplementedError("TODO: implement get_messages")
+    client = _get_client(ctx)
+
+    kwargs: dict = {"limit": limit}
+    if topic_id and topic_id != 1:
+        kwargs["reply_to"] = topic_id
+    if to_date:
+        kwargs["offset_date"] = resolve_date(to_date + timedelta(days=1))
+
+    # Determine read watermark for unread_only mode
+    read_max_id = 0
+    if unread_only:
+        from telethon.tl.functions.messages import GetPeerDialogsRequest
+
+        peer_result = await client(GetPeerDialogsRequest(peers=[chat_id]))
+        if peer_result.dialogs:
+            read_max_id = peer_result.dialogs[0].read_inbox_max_id
+
+    from_dt = resolve_date(from_date) if from_date else None
+    results = []
+    async for msg in client.iter_messages(chat_id, **kwargs):
+        if from_dt and msg.date and msg.date < from_dt:
+            break
+        if unread_only and msg.id <= read_max_id:
+            break
+        results.append(format_message(msg))
+
+    return results
 
 
 @mcp.tool()
