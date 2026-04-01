@@ -343,7 +343,73 @@ async def get_digest(
     max_per_source: int = 10,
 ) -> list[dict]:
     """Unread digest scoped to specified chats, groups, or topics."""
-    raise NotImplementedError("TODO: implement get_digest")
+    import asyncio as _asyncio
+
+    from telethon.tl.functions.channels import GetForumTopicsRequest
+
+    client = _get_client(ctx)
+
+    # --- Resolve sources ---
+    if sources is None:
+        sources = []
+        if folder_id is not None:
+            async for d in client.iter_dialogs(folder=folder_id):
+                if d.unread_count > 0:
+                    sources.append({"chat_id": d.id})
+        else:
+            for d in await client.get_dialogs(limit=None):
+                if d.unread_count > 0:
+                    sources.append({"chat_id": d.id})
+
+    results = []
+
+    for idx, src in enumerate(sources):
+        chat_id = src["chat_id"]
+        topic_id_src = src.get("topic_id")
+
+        entity = await client.get_entity(chat_id)
+        title = getattr(entity, "title", None) or getattr(entity, "first_name", str(chat_id))
+
+        # If forum group with no specific topic: expand into unread topics
+        if not topic_id_src and is_forum_group(entity):
+            resp = await client(GetForumTopicsRequest(
+                channel=entity, offset_date=0, offset_id=0, offset_topic=0, limit=100, q="",
+            ))
+            for topic in resp.topics:
+                if topic.unread_count <= 0:
+                    continue
+                msgs = []
+                async for msg in client.iter_messages(entity, reply_to=topic.id, limit=max_per_source):
+                    msgs.append(format_message(msg))
+                results.append({
+                    "source": {
+                        "chat_id": chat_id,
+                        "title": title,
+                        "topic_id": topic.id,
+                        "topic_title": topic.title,
+                    },
+                    "messages": msgs,
+                })
+        else:
+            # Fetch unread messages for chat or specific topic
+            kwargs: dict = {"limit": max_per_source}
+            if topic_id_src and topic_id_src != 1:
+                kwargs["reply_to"] = topic_id_src
+
+            msgs = []
+            async for msg in client.iter_messages(entity, **kwargs):
+                msgs.append(format_message(msg))
+
+            source_info: dict = {"chat_id": chat_id, "title": title}
+            if topic_id_src:
+                source_info["topic_id"] = topic_id_src
+            results.append({"source": source_info, "messages": msgs})
+
+        # Small delay between sources to reduce flood risk
+        if idx < len(sources) - 1 and len(sources) > 5:
+            await _asyncio.sleep(0.3)
+
+    return results
 
 
 @mcp.tool()
@@ -357,7 +423,65 @@ async def export_messages(
     output_path: str | None = None,
 ) -> dict:
     """Export message history for a given period to a file."""
-    raise NotImplementedError("TODO: implement export_messages")
+    import csv
+    import json
+    from pathlib import Path
+
+    client = _get_client(ctx)
+
+    # Resolve output path
+    if output_path:
+        path = Path(output_path).expanduser().resolve()
+    else:
+        path = Path(f"export_{chat_id}_{from_date}_{to_date}.{format}").resolve()
+
+    # Build iter_messages kwargs — reverse=True for chronological order
+    kwargs: dict = {"reverse": True}
+    if topic_id and topic_id != 1:
+        kwargs["reply_to"] = topic_id
+
+    from_dt = resolve_date(from_date)
+    to_dt = resolve_date(to_date + timedelta(days=1))
+    kwargs["offset_date"] = from_dt
+
+    count = 0
+
+    with open(path, "w", encoding="utf-8", newline="") as f:
+        if format == "json":
+            f.write("[\n")
+
+        csv_writer = None
+        if format == "csv":
+            csv_writer = csv.DictWriter(
+                f, fieldnames=["message_id", "sender", "text", "date", "topic_id"]
+            )
+            csv_writer.writeheader()
+
+        first = True
+        async for msg in client.iter_messages(chat_id, **kwargs):
+            if msg.date and msg.date >= to_dt:
+                break
+            if msg.date and msg.date < from_dt:
+                continue
+
+            row = format_message(msg)
+            count += 1
+
+            if format == "json":
+                if not first:
+                    f.write(",\n")
+                f.write(json.dumps(row, ensure_ascii=False))
+                first = False
+            elif format == "csv":
+                csv_writer.writerow(row)
+            else:  # txt
+                sender = row["sender"] or "Unknown"
+                f.write(f"[{row['date']}] {sender}: {row['text']}\n")
+
+        if format == "json":
+            f.write("\n]")
+
+    return {"file_path": str(path), "message_count": count}
 
 
 # ---------------------------------------------------------------------------
