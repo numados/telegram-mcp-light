@@ -49,27 +49,53 @@ cd telegram-mcp-light
 pip install .
 ```
 
-## Authentication
+## Setup
 
-1. Get your `API_ID` and `API_HASH` from [my.telegram.org](https://my.telegram.org):
-   - Log in with your phone number
-   - Go to "API development tools"
-   - Create an application (name doesn't matter)
-   - Copy the `api_id` and `api_hash`
+### 1. Get Telegram API Credentials
 
-2. Set environment variables:
-   ```bash
-   export API_ID=your_api_id
-   export API_HASH=your_api_hash
-   ```
+1. Go to [my.telegram.org/apps](https://my.telegram.org/apps)
+2. Log in with your phone number (international format, e.g. `+1234567890`)
+3. Under **API development tools**, create a new application:
+   - **App title** and **Short name** — anything you like, these don't matter
+   - **Platform** — can be left as default
+4. After creation, copy your **api_id** (a number) and **api_hash** (a hex string)
 
-3. Create a session (one-time, interactive):
-   ```bash
-   python auth.py
-   ```
-   This will prompt for your phone number and verification code. The session is saved to `~/.config/telegram-mcp-light/session.session`.
+### 2. Generate a Session
 
-> **Do NOT copy** an existing `.session` file from another Telegram client. Copying duplicates the auth key and causes `AuthKeyDuplicatedError` when both run concurrently. Always create a fresh session.
+The server needs a Telethon session to authenticate with Telegram. Two options are available:
+
+#### Option A: Session String (recommended)
+
+A session string is a single base64-encoded token you can pass via environment variable — no files needed.
+
+```bash
+export API_ID=your_api_id
+export API_HASH=your_api_hash
+python auth.py
+```
+
+The script will:
+1. Ask for your **phone number** (international format, e.g. `+1234567890`)
+2. Send a **verification code** to your Telegram app
+3. Ask you to enter the code
+4. Print `SESSION_STRING=...` — **copy and save it securely**
+
+Set the string in your environment:
+```bash
+export SESSION_STRING=your_session_string_here
+```
+
+#### Option B: File-based Session
+
+```bash
+export API_ID=your_api_id
+export API_HASH=your_api_hash
+python auth.py --file
+```
+
+This saves the session to `~/.config/telegram-mcp-light/session.session`. You can override the path with the `SESSION_FILE` environment variable.
+
+> **Do NOT copy** an existing `.session` file from another Telegram client. Copying duplicates the auth key and causes `AuthKeyDuplicatedError` when both clients run concurrently. Always generate a fresh session.
 
 ## Claude Desktop Configuration
 
@@ -83,7 +109,8 @@ Add to your Claude Desktop config (`~/Library/Application Support/Claude/claude_
       "args": ["telegram-mcp-light"],
       "env": {
         "API_ID": "your_api_id",
-        "API_HASH": "your_api_hash"
+        "API_HASH": "your_api_hash",
+        "SESSION_STRING": "your_session_string"
       }
     }
   }
@@ -100,7 +127,8 @@ Or if installed from source:
       "args": ["/path/to/telegram-mcp-light/server.py"],
       "env": {
         "API_ID": "your_api_id",
-        "API_HASH": "your_api_hash"
+        "API_HASH": "your_api_hash",
+        "SESSION_STRING": "your_session_string"
       }
     }
   }
