@@ -1,0 +1,43 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+.coverage
+htmlcov/
+
+# Build artifacts
+build/
+dist/
+*.egg-info/
+
+# Virtual Environments
+.venv
+env/
+venv/
+ENV/
+
+# Telethon Session Files (CRITICAL: Do not commit these!)
+*.session
+*.session-journal
+*.session-wal
+*.session-shm
+
+# Environment variables (CRITICAL: Do not commit these!)
+.env
+.env.local
+
+# MCP Export files (from PRD export_messages)
+export_*.json
+export_*.csv
+export_*.txt
+
+# Type checkers / linters
+.mypy_cache/
+.ruff_cache/
+
+# IDEs
+.vscode/
+.idea/
+*.swp
+.DS_Store
