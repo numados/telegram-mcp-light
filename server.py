@@ -160,11 +160,26 @@ async def list_folders(
     # resp is a DialogFilters object; access .filters for the list
     filters_list = getattr(resp, "filters", resp)
     folders = [f for f in filters_list if isinstance(f, DialogFilter)]
+
+    # Build dialog lookup — iter_dialogs(folder=id) only works for 0/1 (non-archived/archived),
+    # not custom folder IDs. Resolve folder contents via include_peers + pinned_peers instead.
+    all_dialogs = await client.get_dialogs(limit=None)
+    dialog_by_id = {d.entity.id: d for d in all_dialogs}
+
     results: list[FolderInfo] = []
 
     for folder in folders:
+        all_peers = list(folder.pinned_peers) + list(folder.include_peers)
         chats = []
-        async for dialog in client.iter_dialogs(folder=folder.id):
+        for peer in all_peers:
+            peer_id = (
+                getattr(peer, "channel_id", None)
+                or getattr(peer, "chat_id", None)
+                or getattr(peer, "user_id", None)
+            )
+            dialog = dialog_by_id.get(peer_id)
+            if not dialog:
+                continue
             chat_entry = {
                 "chat_id": dialog.id,
                 "title": dialog.title,
