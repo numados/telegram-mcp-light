@@ -44,7 +44,7 @@ uvx telegram-mcp-light
 
 **From source:**
 ```bash
-git clone https://github.com/USERNAME/telegram-mcp-light.git
+git clone https://github.com/numados/telegram-mcp-light.git
 cd telegram-mcp-light
 pip install .
 ```

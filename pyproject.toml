@@ -21,9 +21,9 @@ dependencies = [
 ]
 
 [project.urls]
-Homepage = "https://github.com/USERNAME/telegram-mcp-light"
-Repository = "https://github.com/USERNAME/telegram-mcp-light"
-Issues = "https://github.com/USERNAME/telegram-mcp-light/issues"
+Homepage = "https://github.com/numados/telegram-mcp-light"
+Repository = "https://github.com/numados/telegram-mcp-light"
+Issues = "https://github.com/numados/telegram-mcp-light/issues"
 
 [project.scripts]
 telegram-mcp-light = "server:main"
