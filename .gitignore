@@ -36,6 +36,9 @@ export_*.txt
 .mypy_cache/
 .ruff_cache/
 
+# Planning artifacts
+.planning/
+
 # IDEs
 .vscode/
 .idea/
