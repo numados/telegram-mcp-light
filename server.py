@@ -117,8 +117,9 @@ async def get_unread_chats(
     include_muted: bool = False,
     folder_id: int | None = None,
 ) -> list[UnreadChat]:
-    """List chats with unread messages. Filter by type (group/channel/all),
-    muted status, or Telegram folder. Use to get an overview of what needs attention."""
+    """List all chats with unread messages — includes groups, channels, and DMs.
+    Set chat_type to filter (default 'all' returns everything). Muted chats are
+    excluded by default; set include_muted=True to include them."""
     client = _get_client(ctx)
 
     kwargs = {"limit": None}
@@ -342,9 +343,9 @@ async def search_history(
     to_date: date | None = None,
     limit: int = 100,
 ) -> list[MessageInfo]:
-    """Full-text search in a chat or topic. Telegram uses word-based matching
-    (not substring). Topic-scoped search uses a raw API call since iter_messages
-    ignores search when reply_to is set."""
+    """Search messages by keyword in a chat or topic. Use this to find messages
+    containing a specific word or phrase. Telegram matches whole words (not substrings).
+    Works with any chat, group, channel, or forum topic."""
     if not query.strip():
         raise ValueError("Search query cannot be empty")
 
