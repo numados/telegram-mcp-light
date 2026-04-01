@@ -20,6 +20,7 @@ from typing import Literal
 from dotenv import load_dotenv
 from mcp.server.fastmcp import Context, FastMCP
 from telethon import TelegramClient
+from telethon.sessions import StringSession
 from telethon.tl.functions.channels import (
     GetForumTopicsByIDRequest,
     GetForumTopicsRequest,
@@ -68,15 +69,20 @@ async def app_lifespan(server: FastMCP) -> AsyncIterator[AppContext]:
 
     api_id = int(os.environ["API_ID"])
     api_hash = os.environ["API_HASH"]
-    session_file = os.environ.get(
-        "SESSION_FILE",
-        str(Path.home() / ".config" / "telegram-mcp-light" / "session"),
-    )
+    session_string = os.environ.get("SESSION_STRING")
 
-    # Ensure session directory exists
-    Path(session_file).parent.mkdir(parents=True, exist_ok=True)
+    if session_string:
+        # Reuse an existing Telethon StringSession (e.g. from another MCP setup)
+        session = StringSession(session_string)
+    else:
+        session = os.environ.get(
+            "SESSION_FILE",
+            str(Path.home() / ".config" / "telegram-mcp-light" / "session"),
+        )
+        # Ensure session directory exists for file-based sessions
+        Path(session).parent.mkdir(parents=True, exist_ok=True)
 
-    client = TelegramClient(session_file, api_id, api_hash)
+    client = TelegramClient(session, api_id, api_hash)
     await client.connect()
 
     if not await client.is_user_authorized():
@@ -151,7 +157,9 @@ async def list_folders(
     client = _get_client(ctx)
     resp = await client(GetDialogFiltersRequest())
 
-    folders = [f for f in resp if isinstance(f, DialogFilter)]
+    # resp is a DialogFilters object; access .filters for the list
+    filters_list = getattr(resp, "filters", resp)
+    folders = [f for f in filters_list if isinstance(f, DialogFilter)]
     results: list[FolderInfo] = []
 
     for folder in folders:
@@ -209,6 +217,9 @@ async def list_topics(
         msg_lookup = {m.id: m for m in resp.messages}
 
         for topic in resp.topics:
+            # Skip deleted topics — they lack most attributes
+            if not hasattr(topic, "top_message"):
+                continue
             if unread_only and topic.unread_count <= 0:
                 continue
             top_msg = msg_lookup.get(topic.top_message)
@@ -416,6 +427,8 @@ async def get_digest(
                 channel=entity, offset_date=0, offset_id=0, offset_topic=0, limit=100, q="",
             ))
             for topic in resp.topics:
+                if not hasattr(topic, "top_message"):
+                    continue
                 if topic.unread_count <= 0:
                     continue
                 topic_read_max = getattr(topic, "read_inbox_max_id", 0)
