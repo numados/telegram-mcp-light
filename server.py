@@ -5,23 +5,55 @@ Exposes 8 tools over stdio transport for Claude Desktop integration.
 See documentation/PRD.md for full specification.
 """
 
+import asyncio
+import csv
+import json
 import os
+import tempfile
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from datetime import date, timedelta
-from typing import Literal, NotRequired, TypedDict
+from pathlib import Path
+from typing import Literal
 
 from dotenv import load_dotenv
 from mcp.server.fastmcp import Context, FastMCP
 from telethon import TelegramClient
+from telethon.tl.functions.channels import (
+    GetForumTopicsByIDRequest,
+    GetForumTopicsRequest,
+)
+from telethon.tl.functions.messages import (
+    GetDialogFiltersRequest,
+    GetPeerDialogsRequest,
+    ReadDiscussionRequest,
+    SearchRequest,
+)
+from telethon.tl.types import DialogFilter, InputMessagesFilterEmpty
 
 from helpers import classify_chat, format_message, is_forum_group, is_muted, resolve_date
+from schema import (
+    DigestEntry,
+    DigestSource,
+    ExportResult,
+    FolderInfo,
+    MessageInfo,
+    ReadResult,
+    TopicInfo,
+    UnreadChat,
+)
+
+# ---------------------------------------------------------------------------
+# Constants
+# ---------------------------------------------------------------------------
+
+EXPORT_BASE_DIR = Path.home() / "telegram-mcp-exports"
 
 
-class DigestSource(TypedDict):
-    chat_id: int
-    topic_id: NotRequired[int]
+# ---------------------------------------------------------------------------
+# Lifespan
+# ---------------------------------------------------------------------------
 
 
 @dataclass
@@ -36,7 +68,13 @@ async def app_lifespan(server: FastMCP) -> AsyncIterator[AppContext]:
 
     api_id = int(os.environ["API_ID"])
     api_hash = os.environ["API_HASH"]
-    session_file = os.environ.get("SESSION_FILE", "telegram_mcp_light")
+    session_file = os.environ.get(
+        "SESSION_FILE",
+        str(Path.home() / ".config" / "telegram-mcp-light" / "session"),
+    )
+
+    # Ensure session directory exists
+    Path(session_file).parent.mkdir(parents=True, exist_ok=True)
 
     client = TelegramClient(session_file, api_id, api_hash)
     await client.connect()
@@ -72,8 +110,9 @@ async def get_unread_chats(
     chat_type: Literal["group", "channel", "all"] = "all",
     include_muted: bool = False,
     folder_id: int | None = None,
-) -> list[dict]:
-    """Return chats/channels/groups with unread messages."""
+) -> list[UnreadChat]:
+    """List chats with unread messages. Filter by type (group/channel/all),
+    muted status, or Telegram folder. Use to get an overview of what needs attention."""
     client = _get_client(ctx)
 
     kwargs = {"limit": None}
@@ -82,7 +121,7 @@ async def get_unread_chats(
 
     dialogs = await client.get_dialogs(**kwargs)
 
-    results = []
+    results: list[UnreadChat] = []
     for dialog in dialogs:
         if dialog.unread_count <= 0:
             continue
@@ -106,16 +145,14 @@ async def get_unread_chats(
 async def list_folders(
     ctx: Context,
     include_unread_count: bool = True,
-) -> list[dict]:
-    """Return all Telegram folders (dialog filters) with contents and unread counts."""
-    from telethon.tl.functions.messages import GetDialogFiltersRequest
-    from telethon.tl.types import DialogFilter
-
+) -> list[FolderInfo]:
+    """List all Telegram folders (dialog filters) with their chats.
+    Useful for scoping get_digest or get_messages to a specific folder like 'Work'."""
     client = _get_client(ctx)
     resp = await client(GetDialogFiltersRequest())
 
     folders = [f for f in resp if isinstance(f, DialogFilter)]
-    results = []
+    results: list[FolderInfo] = []
 
     for folder in folders:
         chats = []
@@ -145,17 +182,16 @@ async def list_topics(
     chat_id: int,
     unread_only: bool = False,
     search: str | None = None,
-) -> list[dict]:
-    """Return topics inside a forum group with unread counts per topic."""
-    from telethon.tl.functions.channels import GetForumTopicsRequest
-
+) -> list[TopicInfo]:
+    """List topics in a forum supergroup with unread counts. The search parameter
+    filters by topic title, not message content. Raises ValueError if chat is not a forum."""
     client = _get_client(ctx)
     entity = await client.get_entity(chat_id)
 
     if not is_forum_group(entity):
         raise ValueError(f"Chat {chat_id} is not a forum group")
 
-    results = []
+    results: list[TopicInfo] = []
     offset_date = 0
     offset_id = 0
     offset_topic = 0
@@ -204,8 +240,9 @@ async def get_messages(
     from_date: date | None = None,
     to_date: date | None = None,
     unread_only: bool = False,
-) -> list[dict]:
-    """Read messages from a chat or a specific topic."""
+) -> list[MessageInfo]:
+    """Read messages from a chat or specific forum topic. Dates are YYYY-MM-DD.
+    Note: topic_id=1 (General) cannot be isolated and falls back to whole-chat scope."""
     client = _get_client(ctx)
 
     kwargs: dict = {"limit": limit}
@@ -217,14 +254,21 @@ async def get_messages(
     # Determine read watermark for unread_only mode
     read_max_id = 0
     if unread_only:
-        from telethon.tl.functions.messages import GetPeerDialogsRequest
-
-        peer_result = await client(GetPeerDialogsRequest(peers=[chat_id]))
-        if peer_result.dialogs:
-            read_max_id = peer_result.dialogs[0].read_inbox_max_id
+        if topic_id and topic_id != 1:
+            # Topic-level watermark
+            topic_resp = await client(GetForumTopicsByIDRequest(
+                channel=chat_id, topics=[topic_id],
+            ))
+            if topic_resp.topics:
+                read_max_id = topic_resp.topics[0].read_inbox_max_id
+        else:
+            # Chat-level watermark
+            peer_result = await client(GetPeerDialogsRequest(peers=[chat_id]))
+            if peer_result.dialogs:
+                read_max_id = peer_result.dialogs[0].read_inbox_max_id
 
     from_dt = resolve_date(from_date) if from_date else None
-    results = []
+    results: list[MessageInfo] = []
     async for msg in client.iter_messages(chat_id, **kwargs):
         if from_dt and msg.date and msg.date < from_dt:
             break
@@ -240,10 +284,9 @@ async def mark_as_read(
     ctx: Context,
     chat_id: int,
     topic_id: int | None = None,
-) -> dict:
-    """Mark an entire chat or a specific topic as read."""
-    from telethon.tl.functions.messages import ReadDiscussionRequest
-
+) -> ReadResult:
+    """Mark a chat or specific forum topic as read.
+    Without topic_id, marks the entire chat. With topic_id, marks only that topic."""
     client = _get_client(ctx)
 
     if not topic_id:
@@ -272,8 +315,10 @@ async def search_history(
     from_date: date | None = None,
     to_date: date | None = None,
     limit: int = 100,
-) -> list[dict]:
-    """Full-text search over message history in a chat or topic."""
+) -> list[MessageInfo]:
+    """Full-text search in a chat or topic. Telegram uses word-based matching
+    (not substring). Topic-scoped search uses a raw API call since iter_messages
+    ignores search when reply_to is set."""
     if not query.strip():
         raise ValueError("Search query cannot be empty")
 
@@ -282,21 +327,18 @@ async def search_history(
 
     # Chat-wide search: use iter_messages(search=...)
     if not topic_id:
-        kwargs: dict = {"search": query, "limit": limit}
+        iter_kwargs: dict = {"search": query, "limit": limit}
         if to_date:
-            kwargs["offset_date"] = resolve_date(to_date + timedelta(days=1))
+            iter_kwargs["offset_date"] = resolve_date(to_date + timedelta(days=1))
 
-        results = []
-        async for msg in client.iter_messages(chat_id, **kwargs):
+        results: list[MessageInfo] = []
+        async for msg in client.iter_messages(chat_id, **iter_kwargs):
             if from_dt and msg.date and msg.date < from_dt:
                 break
             results.append(format_message(msg))
         return results
 
     # Topic-scoped search: raw SearchRequest (iter_messages ignores search when reply_to is set)
-    from telethon.tl.functions.messages import SearchRequest
-    from telethon.tl.types import InputMessagesFilterEmpty
-
     input_entity = await client.get_input_entity(chat_id)
     min_date = int(from_dt.timestamp()) if from_dt else 0
     max_date = int(resolve_date(to_date + timedelta(days=1)).timestamp()) if to_date else 0
@@ -341,12 +383,10 @@ async def get_digest(
     sources: list[DigestSource] | None = None,
     folder_id: int | None = None,
     max_per_source: int = 10,
-) -> list[dict]:
-    """Unread digest scoped to specified chats, groups, or topics."""
-    import asyncio as _asyncio
-
-    from telethon.tl.functions.channels import GetForumTopicsRequest
-
+) -> list[DigestEntry]:
+    """Aggregated unread digest across chats and topics. Provide explicit sources,
+    a folder_id, or omit both to digest all unread chats. Forum groups are automatically
+    expanded into their unread topics."""
     client = _get_client(ctx)
 
     # --- Resolve sources ---
@@ -361,14 +401,14 @@ async def get_digest(
                 if d.unread_count > 0:
                     sources.append({"chat_id": d.id})
 
-    results = []
+    results: list[DigestEntry] = []
 
     for idx, src in enumerate(sources):
-        chat_id = src["chat_id"]
+        cid = src["chat_id"]
         topic_id_src = src.get("topic_id")
 
-        entity = await client.get_entity(chat_id)
-        title = getattr(entity, "title", None) or getattr(entity, "first_name", str(chat_id))
+        entity = await client.get_entity(cid)
+        title = getattr(entity, "title", None) or getattr(entity, "first_name", str(cid))
 
         # If forum group with no specific topic: expand into unread topics
         if not topic_id_src and is_forum_group(entity):
@@ -378,36 +418,49 @@ async def get_digest(
             for topic in resp.topics:
                 if topic.unread_count <= 0:
                     continue
-                msgs = []
+                topic_read_max = getattr(topic, "read_inbox_max_id", 0)
+                msgs: list[MessageInfo] = []
                 async for msg in client.iter_messages(entity, reply_to=topic.id, limit=max_per_source):
+                    if msg.id <= topic_read_max:
+                        break
                     msgs.append(format_message(msg))
-                results.append({
-                    "source": {
-                        "chat_id": chat_id,
-                        "title": title,
-                        "topic_id": topic.id,
-                        "topic_title": topic.title,
-                    },
-                    "messages": msgs,
-                })
+                if msgs:
+                    results.append({
+                        "source": {
+                            "chat_id": cid,
+                            "title": title,
+                            "topic_id": topic.id,
+                            "topic_title": topic.title,
+                        },
+                        "messages": msgs,
+                    })
         else:
             # Fetch unread messages for chat or specific topic
-            kwargs: dict = {"limit": max_per_source}
+            iter_kwargs: dict = {"limit": max_per_source}
             if topic_id_src and topic_id_src != 1:
-                kwargs["reply_to"] = topic_id_src
+                iter_kwargs["reply_to"] = topic_id_src
+
+            # Get read watermark to filter to unread only
+            peer_result = await client(GetPeerDialogsRequest(peers=[cid]))
+            read_max_id = 0
+            if peer_result.dialogs:
+                read_max_id = peer_result.dialogs[0].read_inbox_max_id
 
             msgs = []
-            async for msg in client.iter_messages(entity, **kwargs):
+            async for msg in client.iter_messages(entity, **iter_kwargs):
+                if msg.id <= read_max_id:
+                    break
                 msgs.append(format_message(msg))
 
-            source_info: dict = {"chat_id": chat_id, "title": title}
-            if topic_id_src:
-                source_info["topic_id"] = topic_id_src
-            results.append({"source": source_info, "messages": msgs})
+            if msgs:
+                source_info: dict = {"chat_id": cid, "title": title}
+                if topic_id_src:
+                    source_info["topic_id"] = topic_id_src
+                results.append({"source": source_info, "messages": msgs})
 
         # Small delay between sources to reduce flood risk
         if idx < len(sources) - 1 and len(sources) > 5:
-            await _asyncio.sleep(0.3)
+            await asyncio.sleep(0.3)
 
     return results
 
@@ -421,65 +474,87 @@ async def export_messages(
     format: Literal["json", "csv", "txt"] = "json",
     topic_id: int | None = None,
     output_path: str | None = None,
-) -> dict:
-    """Export message history for a given period to a file."""
-    import csv
-    import json
-    from pathlib import Path
-
+) -> ExportResult:
+    """Export chat/topic messages to a file (JSON, CSV, or TXT). Files are written
+    to ~/telegram-mcp-exports/. Provide output_path to choose a filename within
+    that directory. Dates are YYYY-MM-DD."""
     client = _get_client(ctx)
 
-    # Resolve output path
+    # Resolve and validate output path — restricted to EXPORT_BASE_DIR
+    EXPORT_BASE_DIR.mkdir(parents=True, exist_ok=True)
+
     if output_path:
         path = Path(output_path).expanduser().resolve()
+        if not path.is_relative_to(EXPORT_BASE_DIR):
+            raise ValueError(
+                f"Export path must be within {EXPORT_BASE_DIR}. "
+                f"Got: {path}"
+            )
     else:
-        path = Path(f"export_{chat_id}_{from_date}_{to_date}.{format}").resolve()
+        path = EXPORT_BASE_DIR / f"export_{chat_id}_{from_date}_{to_date}.{format}"
 
     # Build iter_messages kwargs — reverse=True for chronological order
-    kwargs: dict = {"reverse": True}
+    iter_kwargs: dict = {"reverse": True}
     if topic_id and topic_id != 1:
-        kwargs["reply_to"] = topic_id
+        iter_kwargs["reply_to"] = topic_id
 
     from_dt = resolve_date(from_date)
     to_dt = resolve_date(to_date + timedelta(days=1))
-    kwargs["offset_date"] = from_dt
+    iter_kwargs["offset_date"] = from_dt
 
     count = 0
+    tmp_path = None
 
-    with open(path, "w", encoding="utf-8", newline="") as f:
-        if format == "json":
-            f.write("[\n")
+    try:
+        # Write to temp file, then atomic rename on success
+        tmp_fd = tempfile.NamedTemporaryFile(
+            dir=path.parent, delete=False, mode="w", encoding="utf-8",
+            suffix=".tmp", newline="",
+        )
+        tmp_path = tmp_fd.name
 
-        csv_writer = None
-        if format == "csv":
-            csv_writer = csv.DictWriter(
-                f, fieldnames=["message_id", "sender", "text", "date", "topic_id"]
-            )
-            csv_writer.writeheader()
+        with tmp_fd as f:
+            if format == "json":
+                f.write("[\n")
 
-        first = True
-        async for msg in client.iter_messages(chat_id, **kwargs):
-            if msg.date and msg.date >= to_dt:
-                break
-            if msg.date and msg.date < from_dt:
-                continue
+            csv_writer = None
+            if format == "csv":
+                csv_writer = csv.DictWriter(
+                    f, fieldnames=["message_id", "sender", "text", "date", "topic_id"],
+                )
+                csv_writer.writeheader()
 
-            row = format_message(msg)
-            count += 1
+            first = True
+            async for msg in client.iter_messages(chat_id, **iter_kwargs):
+                if msg.date and msg.date >= to_dt:
+                    break
+                if msg.date and msg.date < from_dt:
+                    continue
+
+                row = format_message(msg)
+                count += 1
+
+                if format == "json":
+                    if not first:
+                        f.write(",\n")
+                    f.write(json.dumps(row, ensure_ascii=False))
+                    first = False
+                elif format == "csv":
+                    csv_writer.writerow(row)
+                else:  # txt
+                    sender = row["sender"] or "Unknown"
+                    f.write(f"[{row['date']}] {sender}: {row['text']}\n")
 
             if format == "json":
-                if not first:
-                    f.write(",\n")
-                f.write(json.dumps(row, ensure_ascii=False))
-                first = False
-            elif format == "csv":
-                csv_writer.writerow(row)
-            else:  # txt
-                sender = row["sender"] or "Unknown"
-                f.write(f"[{row['date']}] {sender}: {row['text']}\n")
+                f.write("\n]")
 
-        if format == "json":
-            f.write("\n]")
+        # Atomic rename
+        os.replace(tmp_path, path)
+        tmp_path = None  # success — don't clean up
+
+    finally:
+        if tmp_path and os.path.exists(tmp_path):
+            os.unlink(tmp_path)
 
     return {"file_path": str(path), "message_count": count}
 

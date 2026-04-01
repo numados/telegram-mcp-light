@@ -5,6 +5,8 @@ from typing import Literal
 
 from telethon.tl.types import Channel
 
+from schema import MessageInfo
+
 
 def classify_chat(dialog) -> Literal["group", "channel", "user"]:
     """Classify a Telethon dialog by type."""
@@ -38,7 +40,7 @@ def resolve_date(d: date) -> datetime:
     return datetime(d.year, d.month, d.day, tzinfo=timezone.utc)
 
 
-def format_message(msg) -> dict:
+def format_message(msg) -> MessageInfo:
     """Extract a standardized dict from a Telethon Message."""
     sender = None
     if msg.sender:
