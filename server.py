@@ -108,7 +108,35 @@ async def list_folders(
     include_unread_count: bool = True,
 ) -> list[dict]:
     """Return all Telegram folders (dialog filters) with contents and unread counts."""
-    raise NotImplementedError("TODO: implement list_folders")
+    from telethon.tl.functions.messages import GetDialogFiltersRequest
+    from telethon.tl.types import DialogFilter
+
+    client = _get_client(ctx)
+    resp = await client(GetDialogFiltersRequest())
+
+    folders = [f for f in resp if isinstance(f, DialogFilter)]
+    results = []
+
+    for folder in folders:
+        chats = []
+        async for dialog in client.iter_dialogs(folder=folder.id):
+            chat_entry = {
+                "chat_id": dialog.id,
+                "title": dialog.title,
+                "type": classify_chat(dialog),
+            }
+            if include_unread_count:
+                chat_entry["unread_count"] = dialog.unread_count
+            chats.append(chat_entry)
+
+        results.append({
+            "folder_id": folder.id,
+            "title": folder.title,
+            "emoticon": getattr(folder, "emoticon", None),
+            "chats": chats,
+        })
+
+    return results
 
 
 @mcp.tool()
@@ -246,7 +274,65 @@ async def search_history(
     limit: int = 100,
 ) -> list[dict]:
     """Full-text search over message history in a chat or topic."""
-    raise NotImplementedError("TODO: implement search_history")
+    if not query.strip():
+        raise ValueError("Search query cannot be empty")
+
+    client = _get_client(ctx)
+    from_dt = resolve_date(from_date) if from_date else None
+
+    # Chat-wide search: use iter_messages(search=...)
+    if not topic_id:
+        kwargs: dict = {"search": query, "limit": limit}
+        if to_date:
+            kwargs["offset_date"] = resolve_date(to_date + timedelta(days=1))
+
+        results = []
+        async for msg in client.iter_messages(chat_id, **kwargs):
+            if from_dt and msg.date and msg.date < from_dt:
+                break
+            results.append(format_message(msg))
+        return results
+
+    # Topic-scoped search: raw SearchRequest (iter_messages ignores search when reply_to is set)
+    from telethon.tl.functions.messages import SearchRequest
+    from telethon.tl.types import InputMessagesFilterEmpty
+
+    input_entity = await client.get_input_entity(chat_id)
+    min_date = int(from_dt.timestamp()) if from_dt else 0
+    max_date = int(resolve_date(to_date + timedelta(days=1)).timestamp()) if to_date else 0
+
+    results = []
+    offset_id = 0
+
+    while len(results) < limit:
+        batch_limit = min(limit - len(results), 100)
+        resp = await client(SearchRequest(
+            peer=input_entity,
+            q=query,
+            filter=InputMessagesFilterEmpty(),
+            top_msg_id=topic_id,
+            min_date=min_date,
+            max_date=max_date,
+            offset_id=offset_id,
+            add_offset=0,
+            limit=batch_limit,
+            max_id=0,
+            min_id=0,
+            hash=0,
+        ))
+
+        if not resp.messages:
+            break
+
+        for msg in resp.messages:
+            results.append(format_message(msg))
+
+        offset_id = resp.messages[-1].id
+
+        if len(resp.messages) < batch_limit:
+            break
+
+    return results
 
 
 @mcp.tool()
