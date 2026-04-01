@@ -3,11 +3,27 @@ name = "telegram-mcp-light"
 version = "0.1.0"
 description = "Lightweight read-only Telegram MCP server via MTProto"
 requires-python = ">=3.10"
+readme = "README.md"
+license = {text = "MIT"}
+authors = [{name = "telegram-mcp-light contributors"}]
+classifiers = [
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "License :: OSI Approved :: MIT License",
+    "Topic :: Communications :: Chat",
+]
 dependencies = [
     "Telethon==1.36.0",
     "mcp>=1.8.0,<2.0",
     "python-dotenv>=1.0.0",
 ]
+
+[project.urls]
+Homepage = "https://github.com/USERNAME/telegram-mcp-light"
+Repository = "https://github.com/USERNAME/telegram-mcp-light"
+Issues = "https://github.com/USERNAME/telegram-mcp-light/issues"
 
 [project.scripts]
 telegram-mcp-light = "server:main"

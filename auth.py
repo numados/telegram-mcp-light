@@ -12,9 +12,12 @@ Usage:
 import asyncio
 import os
 import sys
+from pathlib import Path
 
 from dotenv import load_dotenv
 from telethon import TelegramClient
+
+DEFAULT_SESSION = str(Path.home() / ".config" / "telegram-mcp-light" / "session")
 
 
 async def authenticate():
@@ -22,11 +25,14 @@ async def authenticate():
 
     api_id = os.environ.get("API_ID")
     api_hash = os.environ.get("API_HASH")
-    session_file = os.environ.get("SESSION_FILE", "telegram_mcp_light")
+    session_file = os.environ.get("SESSION_FILE", DEFAULT_SESSION)
 
     if not api_id or not api_hash:
         print("Error: API_ID and API_HASH must be set in .env or environment.")
         sys.exit(1)
+
+    # Ensure session directory exists
+    Path(session_file).parent.mkdir(parents=True, exist_ok=True)
 
     client = TelegramClient(session_file, int(api_id), api_hash)
     await client.start()

@@ -25,7 +25,7 @@ ENV/
 
 # Environment variables (CRITICAL: Do not commit these!)
 .env
-.env.local
+.env.*
 
 # MCP Export files (from PRD export_messages)
 export_*.json
