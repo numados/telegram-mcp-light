@@ -7,10 +7,11 @@ A focused alternative to existing Telegram MCP servers — better forum topic su
 ## Features
 
 - **Read-only + mark-as-read** — no sending, editing, or deleting messages
+- **News feed** — read the personalized "For You" feed, optionally filtered by topic
 - **Forum topic support** — list topics, read messages per topic, topic-scoped search
 - **Unread digest** — aggregated unread messages across chats, topics, and folders
 - **History export** — export to JSON, CSV, or TXT for any date range
-- **8 tools** — minimal footprint, one request = one result
+- **9 tools** — minimal footprint, one request = one result
 
 ## Tools
 
@@ -24,11 +25,13 @@ A focused alternative to existing Telegram MCP servers — better forum topic su
 | `search_history` | Full-text search in a chat or topic (supports topic-scoped search) |
 | `get_digest` | Aggregated unread digest across multiple sources |
 | `export_messages` | Export message history to JSON, CSV, or TXT |
+| `get_news_feed` | Read the latest posts from Telegram's "For You" news feed, optionally filtered by topic |
 
 ## Prerequisites
 
 - Python 3.10+
 - Telegram API credentials (`API_ID` and `API_HASH` from [my.telegram.org](https://my.telegram.org))
+- Telegram Premium, for `get_news_feed`
 
 ## Installation
 
@@ -141,6 +144,10 @@ Or if installed from source:
 - **Word-based search:** Telegram's server-side search matches whole words, not substrings. Searching "error" won't match "ValueError".
 - **No media:** This server handles text messages only — no file/photo downloads.
 - **Export directory:** Exports are restricted to `~/telegram-mcp-exports/` for security.
+- **News feed needs Premium:** the News feed is rolling out to Premium users first. `get_news_feed` needs the News tab to be available for the account.
+- **News feed is not paged:** repeated `get_news_feed` calls returned different recommendations in testing, and there is no cursor to re-fetch a batch. Pass `refresh=True` to start over from the top.
+- **Albums are one item:** an album is returned as a single item with its caption and a link to its first post.
+- **No feed ads:** sponsored posts from the news feed are not fetched.
 
 ## Troubleshooting
 
@@ -158,6 +165,17 @@ Telegram rate-limits API calls. The server handles short waits automatically. Fo
 
 **`Chat is not a forum group`**
 `list_topics` only works on supergroups with forum mode enabled. Use `get_messages` for regular groups.
+
+**`get_news_feed` fails with a Telegram error**
+The News feed is rolling out to Premium users country by country. The tool needs the News tab to be present in your Telegram apps; until then expect the request to fail.
+
+## Development
+
+The tests use only the standard library and need no Telegram connection:
+
+```bash
+python -m unittest discover -s tests -t .
+```
 
 ## License
 

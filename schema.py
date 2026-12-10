@@ -48,6 +48,15 @@ class DigestSource(TypedDict):
     topic_id: NotRequired[int]
 
 
+class NewsItem(TypedDict):
+    chat_id: int
+    channel: str | None
+    message_id: int
+    text: str
+    date: str | None
+    link: str | None
+
+
 class DigestEntry(TypedDict):
     source: dict
     messages: list[MessageInfo]

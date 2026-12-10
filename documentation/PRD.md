@@ -39,7 +39,7 @@ The existing telegram-mcp fails at key scenarios:
 | Component | Choice |
 |---|---|
 | Protocol | MTProto (not Bot API) |
-| Library | Telethon (Python) |
+| Library | Telethon 1.46.0 (Python), API layer 233. The news-feed constructors (layer 236) are hand-written in `tl_feed.py` until Telethon ships them |
 | MCP SDK | `mcp` Python SDK (fastmcp or official) |
 | Transport | stdio (for Claude Desktop) |
 | Auth | Session file (`.session`) |
@@ -178,6 +178,24 @@ Output:
 
 ---
 
+### 5.9 `get_news_feed`
+Read the latest recommendations from Telegram's personalized News feed ("For You").
+
+```
+Input:
+  limit?: int        // default: 20, range 1-200
+  query?: string     // only posts relevant to a topic
+  refresh?: bool     // default: false; true starts over from the top of the feed
+
+Output:
+  [{chat_id, channel, message_id, text, date, link}]
+```
+
+Calls are not stable: in testing, repeated calls returned different recommendations (there is no cursor to re-fetch a batch).
+An album is one item. Requires Telegram Premium.
+
+---
+
 ## 6. Implementation Notes
 
 ### Folders (Dialog Filters)
@@ -198,6 +216,17 @@ Telethon reads topics via `reply_to` — messages in a topic have `reply_to.foru
 ```python
 async for msg in client.iter_messages(chat, reply_to=topic_id):
     ...
+```
+
+### News feed
+The news feed API (`feed.*`) first appeared in MTProto layer 236, while Telethon 1.46.0 speaks layer 233.
+`tl_feed.py` transcribes `feed.getForYou` and its result types from the published schema, and registers
+them in Telethon's constructor table. Replace it with `telethon.tl.functions.feed` once Telethon ships
+layer 236 or newer.
+```python
+from tl_feed import GetForYouRequest
+
+feed = await client(GetForYouRequest(limit=20, query=None, refresh=False))
 ```
 
 ### Unread Counts
@@ -249,6 +278,7 @@ Telegram allows multiple active sessions per account (same as phone + desktop ru
 - Reactions
 - Forwarding / quoting messages
 - Multi-account support
+- News feed extras: post rating (like/dislike), the "Added" tab, read position, interest categories, sponsored posts
 
 ---
 

@@ -1,7 +1,7 @@
 """
 telegram-mcp-light: Read-only Telegram MCP server via MTProto.
 
-Exposes 8 tools over stdio transport for Claude Desktop integration.
+Exposes 9 tools over stdio transport for Claude Desktop integration.
 See documentation/PRD.md for full specification.
 """
 
@@ -21,29 +21,36 @@ from dotenv import load_dotenv
 from mcp.server.fastmcp import Context, FastMCP
 from telethon import TelegramClient
 from telethon.sessions import StringSession
-from telethon.tl.functions.channels import (
-    GetForumTopicsByIDRequest,
-    GetForumTopicsRequest,
-)
 from telethon.tl.functions.messages import (
     GetDialogFiltersRequest,
+    GetForumTopicsByIDRequest,
+    GetForumTopicsRequest,
     GetPeerDialogsRequest,
     ReadDiscussionRequest,
     SearchRequest,
 )
 from telethon.tl.types import DialogFilter, InputMessagesFilterEmpty
 
-from helpers import classify_chat, format_message, is_forum_group, is_muted, resolve_date
+from helpers import (
+    classify_chat,
+    format_message,
+    format_news_items,
+    is_forum_group,
+    is_muted,
+    resolve_date,
+)
 from schema import (
     DigestEntry,
     DigestSource,
     ExportResult,
     FolderInfo,
     MessageInfo,
+    NewsItem,
     ReadResult,
     TopicInfo,
     UnreadChat,
 )
+from tl_feed import GetForYouRequest
 
 # ---------------------------------------------------------------------------
 # Constants
@@ -192,7 +199,7 @@ async def list_folders(
 
         results.append({
             "folder_id": folder.id,
-            "title": folder.title,
+            "title": folder.title.text if hasattr(folder.title, "text") else folder.title,
             "emoticon": getattr(folder, "emoticon", None),
             "chats": chats,
         })
@@ -222,7 +229,7 @@ async def list_topics(
 
     while True:
         resp = await client(GetForumTopicsRequest(
-            channel=entity,
+            peer=entity,
             offset_date=offset_date,
             offset_id=offset_id,
             offset_topic=offset_topic,
@@ -284,7 +291,7 @@ async def get_messages(
         if topic_id and topic_id != 1:
             # Topic-level watermark
             topic_resp = await client(GetForumTopicsByIDRequest(
-                channel=chat_id, topics=[topic_id],
+                peer=chat_id, topics=[topic_id],
             ))
             if topic_resp.topics:
                 read_max_id = topic_resp.topics[0].read_inbox_max_id
@@ -440,7 +447,7 @@ async def get_digest(
         # If forum group with no specific topic: expand into unread topics
         if not topic_id_src and is_forum_group(entity):
             resp = await client(GetForumTopicsRequest(
-                channel=entity, offset_date=0, offset_id=0, offset_topic=0, limit=100, q="",
+                peer=entity, offset_date=0, offset_id=0, offset_topic=0, limit=100, q="",
             ))
             for topic in resp.topics:
                 if not hasattr(topic, "top_message"):
@@ -586,6 +593,31 @@ async def export_messages(
             os.unlink(tmp_path)
 
     return {"file_path": str(path), "message_count": count}
+
+
+@mcp.tool()
+async def get_news_feed(
+    ctx: Context,
+    limit: int = 20,
+    query: str | None = None,
+    refresh: bool = False,
+) -> list[NewsItem]:
+    """Read the latest recommendations from Telegram's personalized News feed
+    ("For You"). Each call returns a new batch of up to `limit` posts (1-200);
+    set refresh=True to start over from the top of the feed. Pass `query` to get
+    only posts about a topic. Requires Telegram Premium."""
+    if not 1 <= limit <= 200:
+        raise ValueError("limit must be between 1 and 200")
+    if query is not None and not query.strip():
+        raise ValueError("query cannot be empty")
+
+    client = _get_client(ctx)
+    feed = await client(GetForYouRequest(
+        limit=limit,
+        query=query.strip() if query else None,
+        refresh=refresh,
+    ))
+    return format_news_items(feed)
 
 
 # ---------------------------------------------------------------------------
