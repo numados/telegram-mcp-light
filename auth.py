@@ -18,9 +18,7 @@ from dotenv import load_dotenv
 from telethon import TelegramClient
 from telethon.sessions import StringSession
 
-DEFAULT_SESSION_PATH = str(
-    Path.home() / ".config" / "telegram-mcp-light" / "session"
-)
+from config import DEFAULT_SESSION_PATH
 
 
 async def authenticate(use_file: bool = False):

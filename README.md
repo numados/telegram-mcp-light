@@ -138,6 +138,58 @@ Or if installed from source:
 }
 ```
 
+## Remote HTTP Mode (iOS / Cloud Connectors)
+
+Streamable HTTP is optional. Keep using `python server.py` or `uvx telegram-mcp-light` for the stdio setup above. For a cloud deployment, generate a **dedicated second `SESSION_STRING`**; do not reuse the session used by a local Telegram client. Reusing an authorization key can cause `AuthKeyDuplicatedError`. Run strictly **one instance and one worker** per session.
+
+### Environment variables
+
+The following settings are the single source of truth for remote HTTP configuration:
+
+| Variable | Default | Description |
+|---|---:|---|
+| `MCP_TRANSPORT` | `stdio` | Set to `streamable-http` to enable HTTP. |
+| `MCP_AUTH_TOKEN` | — | Required ASCII Bearer token (at least 32 characters) in HTTP mode. Generate with `python -c "import secrets; print(secrets.token_urlsafe(32))"`. |
+| `HOST` | `0.0.0.0` | HTTP bind address; `--host` overrides it. |
+| `PORT` | `8000` | Port from 1–65535; `--port` overrides it. |
+| `MCP_ALLOWED_HOSTS` | platform/local hosts | Comma-separated host names (including IPv6 brackets such as `[::1]`). Bare `*` is not accepted. `RENDER_EXTERNAL_HOSTNAME`, `RAILWAY_PUBLIC_DOMAIN`, and `FLY_APP_NAME` (`<app>.fly.dev`) are detected automatically. |
+| `MCP_ALLOWED_ORIGINS` | empty | Optional comma-separated `Origin` allowlist for server-side rejection only. The server does not emit CORS headers, so direct browser clients are not supported. |
+| `MCP_IDLE_TIMEOUT` | `180` | Seconds before an idle Telegram connection is disconnected; `0` disables it. |
+| `MCP_MAX_CONCURRENCY` | `4` | Maximum concurrent Telegram tool calls. |
+| `MCP_ALLOW_EXPORT` | `0` | Set to `1`, `true`, or `yes` to enable exports remotely. |
+| `MCP_MAX_DIGEST_SOURCES` | `50` | Maximum digest sources (including auto-discovered unread chats and expanded forum topics). If exceeded, pass explicit `sources` or `folder_id`, or raise this cap. |
+| `MCP_MAX_MESSAGES_LIMIT` | `200` | Maximum `get_messages`/`search_history` limit and digest page size. |
+| `MCP_MAX_RESPONSE_CHARS` | `140000` | Estimated MCP wire response character cap (accounting for `content` + `structuredContent`); `0` disables the cap. |
+| `API_ID` | — | Required Telegram API ID. |
+| `API_HASH` | — | Required Telegram API hash. |
+| `SESSION_STRING` | — | Recommended explicit session for containers. |
+| `SESSION_FILE` | — | Explicit session path on persistent storage, as an alternative to `SESSION_STRING`. |
+
+CLI options `--transport`, `--host`, and `--port` override their corresponding environment settings. HTTP mode also exposes unauthenticated `GET`/`HEAD /healthz` for platform health checks. All `/mcp` requests require `Authorization: Bearer <MCP_AUTH_TOKEN>`.
+
+### Docker and Render Free
+
+Generate a dedicated cloud session and Bearer token locally, place them in a local gitignored env file (such as `.env.docker`), and run the single-worker container:
+
+```bash
+docker build -t telegram-mcp-light .
+docker run --rm -p 8000:8000 --env-file .env.docker telegram-mcp-light
+```
+
+Using `--env-file` avoids leaking secrets into shell history.
+
+For Render Free, create a web service from this repository, use the Docker runtime, and set the Telegram credentials plus the HTTP variables above. Set the health check path to `/healthz`. `RENDER_EXTERNAL_HOSTNAME` is automatically added to the allowed host list. Keep the service at one instance and one worker.
+
+### Custom connectors
+
+For Claude, Grok, or another custom connector, use the HTTPS URL `https://example.onrender.com/mcp` and add this header:
+
+```text
+Authorization: Bearer your_ascii_bearer_token_here
+```
+
+Never place a real token or session string in source control or a public configuration example.
+
 ## Known Limitations
 
 - **General topic (id=1):** The General topic in forum groups cannot be isolated via `topic_id=1`. It falls back to whole-chat scope.
@@ -157,7 +209,7 @@ You copied a `.session` file instead of creating a fresh one. Delete the copied 
 **`Session not authorized`**
 The session file doesn't exist or expired. Run `python auth.py` to create/refresh it.
 
-**`RuntimeError: API_ID not set`**
+**`ValueError: API_ID is required and must be a positive integer.`**
 Set `API_ID` and `API_HASH` environment variables, or create a `.env` file (copy from `.env.example`).
 
 **Rate limiting (`FloodWaitError`)**
@@ -171,7 +223,7 @@ The News feed is rolling out to Premium users country by country. The tool needs
 
 ## Development
 
-The tests use only the standard library and need no Telegram connection:
+The tests require the project dependencies (`Telethon`, `mcp`, `python-dotenv`) and need no live Telegram connection:
 
 ```bash
 python -m unittest discover -s tests -t .
