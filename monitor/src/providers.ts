@@ -121,28 +121,49 @@ export function conservativeInputTokens(systemPrompt: string, userPrompt: string
   return Math.ceil((systemPrompt.length + userPrompt.length) / 2) + 256;
 }
 
+export type ReasoningEffort = "none" | "low" | "high" | "max";
+
 export class OpenAiCompatibleClient implements LlmClient {
   readonly tariff: ProviderTariff;
   private readonly endpointUrl: string;
   private readonly apiKey: string;
+  private readonly reasoningEffort?: ReasoningEffort;
   private readonly fetchImpl: typeof fetch;
 
   constructor(options: {
     tariff: ProviderTariff;
     baseUrl: string;
     apiKey: string;
+    reasoningEffort?: ReasoningEffort;
     fetchImpl?: typeof fetch;
   }) {
-    if (!options.apiKey) {
+    const key = options.apiKey.trim();
+    if (!key) {
       throw new Error(`API key is required for provider '${options.tariff.provider}'.`);
     }
     this.tariff = options.tariff;
     this.endpointUrl = `${options.baseUrl.replace(/\/+$/, "")}/chat/completions`;
-    this.apiKey = options.apiKey;
+    this.apiKey = key;
+    this.reasoningEffort = options.reasoningEffort;
     this.fetchImpl = options.fetchImpl ?? ((input, init) => fetch(input, init));
   }
 
   async completeJson(req: LlmRequest): Promise<LlmResponse> {
+    const payload: Record<string, unknown> = {
+      model: this.tariff.model,
+      max_tokens: req.maxOutputTokens,
+      response_format: { type: "json_object" },
+      messages: [
+        { role: "system", content: req.systemPrompt },
+        { role: "user", content: req.userPrompt },
+      ],
+    };
+    if (this.reasoningEffort) {
+      payload.reasoning_effort = this.reasoningEffort;
+    } else {
+      payload.temperature = 0.1;
+    }
+
     let response: Response;
     try {
       response = await this.fetchImpl(this.endpointUrl, {
@@ -151,17 +172,8 @@ export class OpenAiCompatibleClient implements LlmClient {
           "Content-Type": "application/json",
           Authorization: `Bearer ${this.apiKey}`,
         },
-        body: JSON.stringify({
-          model: this.tariff.model,
-          temperature: 0.1,
-          max_tokens: req.maxOutputTokens,
-          response_format: { type: "json_object" },
-          messages: [
-            { role: "system", content: req.systemPrompt },
-            { role: "user", content: req.userPrompt },
-          ],
-        }),
-        signal: AbortSignal.timeout(req.timeoutMs ?? 20_000),
+        body: JSON.stringify(payload),
+        signal: AbortSignal.timeout(req.timeoutMs ?? 25_000),
       });
     } catch (err) {
       const msg = err instanceof Error ? err.message : "Network or timeout error";

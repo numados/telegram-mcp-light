@@ -254,6 +254,9 @@ export interface MonitorEnv {
   DEEPSEEK_API_KEY?: string;
   DEEPSEEK_BASE_URL?: string;
   DEEPSEEK_MODEL?: string;
+  DEEPSEEK_REASONING_EFFORT?: string;
+  MONITOR_DAILY_BUDGET_USD?: string;
+  MONITOR_MONTHLY_BUDGET_USD?: string;
   /** Must be explicitly "true" before any real messages are sent to an external AI provider. */
   AI_DATA_CONSENT?: string;
 }

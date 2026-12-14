@@ -247,6 +247,57 @@ describe("provider budget gate and consent enforcement", () => {
       expect(() => resolveModelTariff("glm", "glm-5.4")).toThrow(UnknownModelTariffError);
       expect(resolveModelTariff("glm", "glm-4.7-flash").inputUsdPerMillion).toBe(0);
       expect(resolveModelTariff("deepseek", "deepseek-flash").outputUsdPerMillion).toBeGreaterThan(0);
+
+      // DeepSeek with reasoningEffort="low" sends reasoning_effort and omits temperature
+      const effortFetch = vi.fn<typeof fetch>().mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            model: "deepseek-flash",
+            choices: [
+              {
+                message: {
+                  content: JSON.stringify({
+                    noop: false,
+                    events: [],
+                    tips: [],
+                    discussionSummary: "Участники отмечают усиленные проверки в районе перевала",
+                  }),
+                },
+              },
+            ],
+            usage: { prompt_tokens: 400, completion_tokens: 80 },
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        ),
+      );
+      const lowClient = new OpenAiCompatibleClient({
+        tariff: DEFAULT_TARIFFS.deepseek,
+        baseUrl: "https://api.deepseek.com",
+        apiKey: "test-key",
+        reasoningEffort: "low",
+        fetchImpl: effortFetch,
+      });
+      const res = await analyzeMessages({
+        profile: paidProfile,
+        messages: scenario("01-report-geo").messages,
+        activeEvents: [],
+        ledger,
+        llmClient: lowClient,
+        aiDataConsent: true,
+        nowMs: Date.parse("2026-06-15T05:05:00Z"),
+      });
+      const sentBody = JSON.parse(String(effortFetch.mock.calls[0]?.[1]?.body));
+      expect(sentBody.reasoning_effort).toBe("low");
+      expect(sentBody.temperature).toBeUndefined();
+      expect(res.noop).toBe(false);
+      expect(res.discussionSummary).toContain("усиленные проверки");
+      const rendered = renderDigestHtml({
+        profile: paidProfile,
+        analysis: res,
+        messages: scenario("01-report-geo").messages,
+        nowMs: Date.parse("2026-06-15T05:05:00Z"),
+      });
+      expect(rendered).toContain("Что говорят люди");
     });
   });
 });

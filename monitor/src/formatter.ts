@@ -51,7 +51,12 @@ export function renderDigestHtml(params: {
   isPreview?: boolean;
 }): string | null {
   const { profile, analysis, messages, nowMs, isPreview } = params;
-  if (analysis.noop || (analysis.events.length === 0 && analysis.tips.length === 0)) {
+  if (
+    analysis.noop ||
+    (analysis.events.length === 0 &&
+      analysis.tips.length === 0 &&
+      !analysis.discussionSummary)
+  ) {
     return null;
   }
 

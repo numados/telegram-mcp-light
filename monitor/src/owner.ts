@@ -16,6 +16,7 @@ import {
   OpenAiCompatibleClient,
   resolveModelTariff,
   type LlmClient,
+  type ReasoningEffort,
 } from "./providers.js";
 import { isWithinWindow, nextScheduledRun } from "./schedule.js";
 import { TelegramMonitorReader } from "./sources/telegram.js";
@@ -88,14 +89,29 @@ export class MonitorOwnerDO extends DurableObject<MonitorEnv> {
     return raw;
   }
 
+  private parseNonNegativeUsd(raw: string | undefined): number {
+    const val = Number((raw ?? "0").trim());
+    return Number.isFinite(val) && val > 0 ? val : 0;
+  }
+
   private loadProfile(nowMs: number): MonitorProfile {
     const dest = Number(this.env.DESTINATION_CHANNEL_ID ?? "0");
-    return this.store.getOrCreateProfile(
+    const stored = this.store.getOrCreateProfile(
       createDefaultProfile(dest, this.parseAliases(), new Date(nowMs).toISOString(), {
         name: this.env.MONITOR_NAME?.trim() || "Monitor",
         timezone: this.env.MONITOR_TIMEZONE?.trim() || "UTC",
       }),
     );
+    // Operator-controlled budget ceilings from Worker env always govern paid calls
+    const envDaily = this.parseNonNegativeUsd(this.env.MONITOR_DAILY_BUDGET_USD);
+    const envMonthly = this.parseNonNegativeUsd(this.env.MONITOR_MONTHLY_BUDGET_USD);
+    return {
+      ...stored,
+      budget: {
+        dailyUsd: envDaily > 0 ? envDaily : stored.budget.dailyUsd,
+        monthlyUsd: envMonthly > 0 ? envMonthly : stored.budget.monthlyUsd,
+      },
+    };
   }
 
   private buildLlmClient(profile: MonitorProfile): LlmClient | null {
@@ -111,10 +127,16 @@ export class MonitorOwnerDO extends DurableObject<MonitorEnv> {
     }
     if (!this.env.DEEPSEEK_API_KEY) return null;
     const model = this.env.DEEPSEEK_MODEL || DEFAULT_TARIFFS.deepseek.model;
+    const rawEffort = (this.env.DEEPSEEK_REASONING_EFFORT ?? "low").trim().toLowerCase();
+    const effort: ReasoningEffort =
+      rawEffort === "none" || rawEffort === "low" || rawEffort === "high" || rawEffort === "max"
+        ? rawEffort
+        : "low";
     return new OpenAiCompatibleClient({
       tariff: resolveModelTariff("deepseek", model),
       baseUrl: this.env.DEEPSEEK_BASE_URL || "https://api.deepseek.com",
       apiKey: this.env.DEEPSEEK_API_KEY,
+      reasoningEffort: effort,
     });
   }
 

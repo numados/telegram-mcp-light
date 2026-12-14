@@ -214,7 +214,8 @@ export function validateModelJson(
       : undefined;
 
   const isNoop =
-    Boolean(obj.noop) || (events.length === 0 && tips.length === 0);
+    Boolean(obj.noop) ||
+    (events.length === 0 && tips.length === 0 && !discussionSummary);
 
   return {
     noop: isNoop,
@@ -360,7 +361,7 @@ export async function analyzeMessages(params: {
     request: {
       systemPrompt,
       userPrompt,
-      maxOutputTokens: 900,
+      maxOutputTokens: 1500,
     },
     nowMs: params.nowMs,
   });

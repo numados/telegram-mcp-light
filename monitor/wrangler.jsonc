@@ -26,6 +26,9 @@
     "GLM_MODEL": "glm-4.7-flash",
     "DEEPSEEK_BASE_URL": "https://api.deepseek.com",
     "DEEPSEEK_MODEL": "deepseek-flash",
+    "DEEPSEEK_REASONING_EFFORT": "low",
+    "MONITOR_DAILY_BUDGET_USD": "0",
+    "MONITOR_MONTHLY_BUDGET_USD": "0",
     "AI_DATA_CONSENT": "false"
   }
 }
