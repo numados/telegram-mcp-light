@@ -31,7 +31,7 @@ export default {
       return new Response("Not found", { status: 404 });
     }
 
-    const expectedSecret = env.TELEGRAM_WEBHOOK_SECRET ?? "";
+    const expectedSecret = (env.TELEGRAM_WEBHOOK_SECRET ?? "").trim();
     if (!WEBHOOK_SECRET_RE.test(expectedSecret)) {
       return new Response("Webhook secret misconfigured", { status: 500 });
     }

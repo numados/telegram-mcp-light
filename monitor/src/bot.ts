@@ -39,6 +39,7 @@ export interface BotHandlerResult {
   authorized: boolean;
   duplicate: boolean;
   action: string;
+  sendError?: string;
 }
 
 const DRAFT_TTL_MS = 15 * 60 * 1000;
@@ -76,14 +77,28 @@ export async function handleTelegramUpdate(params: {
     return { authorized: true, duplicate: true, action: "duplicate_ignored" };
   }
 
-  const sendOwner = (text: string, keyboard?: InlineButton[][]) =>
-    bot.sendMessage({
+  let sendError: string | undefined;
+  const sendOwner = async (text: string, keyboard?: InlineButton[][]) => {
+    const outcome = await bot.sendMessage({
       chatId: ownerId,
       text,
       parseMode: "HTML",
       disableWebPagePreview: true,
       inlineKeyboard: keyboard,
     });
+    if (!outcome.ok) {
+      sendError =
+        outcome.kind === "permanent"
+          ? `${outcome.status}: ${outcome.description}`
+          : `${outcome.kind}: ${outcome.description}`;
+      console.error("bot.sendMessage failed:", sendError);
+    }
+    return outcome;
+  };
+  const reply = (action: string): BotHandlerResult =>
+    sendError
+      ? { authorized: true, duplicate: false, action, sendError }
+      : { authorized: true, duplicate: false, action };
 
   const proposeAndSendDraft = async (
     patch: ProfilePatch,
@@ -124,7 +139,7 @@ export async function handleTelegramUpdate(params: {
       case "status": {
         const text = buildStatusText(store, profile, params.nextAlarmAtMs, nowMs);
         await sendOwner(text, mainMenuKeyboard(profile.enabled));
-        return { authorized: true, duplicate: false, action: "status" };
+        return reply("status");
       }
 
       case "pause": {

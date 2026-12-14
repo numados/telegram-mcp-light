@@ -120,8 +120,8 @@ export class MonitorOwnerDO extends DurableObject<MonitorEnv> {
 
   private buildReader(): SourceReader {
     return new TelegramMonitorReader({
-      renderBaseUrl: this.env.MONITOR_RENDER_URL,
-      authToken: this.env.MONITOR_READER_TOKEN ?? "",
+      renderBaseUrl: this.env.MONITOR_RENDER_URL.trim(),
+      authToken: (this.env.MONITOR_READER_TOKEN ?? "").trim(),
     });
   }
 

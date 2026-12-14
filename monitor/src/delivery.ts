@@ -44,10 +44,11 @@ export class TelegramBotApi implements BotApiClient {
     fetchImpl?: typeof fetch;
     timeoutMs?: number;
   }) {
-    if (!options.botToken) {
+    const token = options.botToken.trim();
+    if (!token) {
       throw new Error("TELEGRAM_BOT_TOKEN is required.");
     }
-    this.baseUrl = `https://api.telegram.org/bot${options.botToken}`;
+    this.baseUrl = `https://api.telegram.org/bot${token}`;
     this.fetchImpl = options.fetchImpl ?? fetch;
     this.timeoutMs = options.timeoutMs ?? 15_000;
   }
