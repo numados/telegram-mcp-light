@@ -54,7 +54,7 @@ def context_for(client):
 
 
 class ToolSurfaceTest(unittest.IsolatedAsyncioTestCase):
-    async def test_registers_nine_read_tools_without_rating_tool(self):
+    async def test_registers_message_and_attachment_tools_without_rating_tool(self):
         tools = await server.mcp.list_tools()
         names = {t.name for t in tools}
         self.assertEqual(
@@ -64,6 +64,8 @@ class ToolSurfaceTest(unittest.IsolatedAsyncioTestCase):
                 "list_folders",
                 "list_topics",
                 "get_messages",
+                "get_message_photo",
+                "download_attachment",
                 "mark_as_read",
                 "search_history",
                 "get_digest",

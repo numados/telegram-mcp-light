@@ -11,7 +11,7 @@ A focused alternative to existing Telegram MCP servers — better forum topic su
 - **Forum topic support** — list topics, read messages per topic, topic-scoped search
 - **Unread digest** — aggregated unread messages across chats, topics, and folders
 - **History export** — export to JSON, CSV, or TXT for any date range
-- **9 tools** — minimal footprint, one request = one result
+- **Attachments** — inspect metadata, show one photo, or save a file locally on request
 
 ## Tools
 
@@ -21,6 +21,8 @@ A focused alternative to existing Telegram MCP servers — better forum topic su
 | `list_folders` | List Telegram folders with their chats and unread counts |
 | `list_topics` | List topics in a forum supergroup with unread counts |
 | `get_messages` | Read messages from a chat or specific forum topic |
+| `get_message_photo` | Return a preview or a full-size still image to the model (stdio only) |
+| `download_attachment` | Save one attachment locally and return its path (stdio only) |
 | `mark_as_read` | Mark a chat or topic as read |
 | `search_history` | Full-text search in a chat or topic (supports topic-scoped search) |
 | `get_digest` | Aggregated unread digest across multiple sources |
@@ -37,6 +39,27 @@ A focused alternative to existing Telegram MCP servers — better forum topic su
 `get_messages` also accepts `include_replies=true`. It returns one level of replies in the same chat and topic. It uses messages in the page first, then requests up to 100 missing originals. Deleted or unavailable originals can have an ID without a `reply` object.
 
 All flags default to `false`. CSV and TXT keep their original format. Search still matches message text, not the contents of attachments.
+
+### Local attachments
+
+Use `get_messages` with `include_media=true` to check file types and sizes before a transfer. Each album item has its own message ID.
+
+- `get_message_photo(chat_id, message_id, quality="preview")` returns an MCP image block. The client can send this image to the model and keep a temporary copy. Use `"full"` for the largest available static photo within the limit. Telegram can compress photos. For an image sent as a document, the tool uses a thumbnail or a supported image file.
+- `download_attachment(chat_id, message_id)` saves one native photo or document under `~/telegram-mcp-exports/attachments/`. The result includes `file_path`, `file_name`, `size_bytes`, and `mime_type`. The saved name can differ from the original. The server does not open, unpack, or analyze files. This includes videos, voice messages, and archives.
+
+Both tools reject protected and expiring content. Neither tool follows external links. Both reject HTTP requests before they acquire a Telegram client. File storage requires POSIX support for directory descriptors and hard links.
+
+#### Transfer limits and confirmation
+
+The default automatic limits are 5 MiB per transfer and 10 MiB per stdio server process. Both tools share this budget. It counts received attachment bytes, including partial transfers, not protocol overhead. Restarting the server resets the budget.
+
+If a size is unknown or exceeds the remaining automatic allowance, the tool returns `approval_required` before it downloads the attachment. For a batch, check the total size and ask the user first. Do not split a large transfer to avoid confirmation.
+
+After the user agrees, repeat the call with `request_approval=true` to request a **one-time local macOS confirmation**. This option cannot grant permission. Without a positive response, including on systems without this dialog, the server refuses the transfer. The server checks the attachment again after confirmation.
+
+The hard limits are 1 MiB for a preview, 8 MiB for a full photo, and 100 MiB for a file. Confirmation cannot override them. Only one transfer can run at a time. The default timeouts are 10 seconds without data and 45 seconds overall, including confirmation. The server does not restart a failed transfer. The Telegram library can retry a network request within these limits.
+
+See [the example configuration](.env.example) for byte limits and timeouts. Set `MCP_AUTO_BYTES=0` to require confirmation for every transfer.
 
 ## Prerequisites
 
@@ -205,7 +228,7 @@ Never place a real token or session string in source control or a public configu
 
 - **General topic (id=1):** The General topic in forum groups cannot be isolated via `topic_id=1`. It falls back to whole-chat scope.
 - **Word-based search:** Telegram's server-side search matches whole words, not substrings. Searching "error" won't match "ValueError".
-- **No media:** This server handles text messages only — no file/photo downloads.
+- **Attachments:** Only the local stdio tools can return photos or save files. The news feed does not include attachments.
 - **Export directory:** Exports are restricted to `~/telegram-mcp-exports/` for security.
 - **News feed needs Premium:** the News feed is rolling out to Premium users first. `get_news_feed` needs the News tab to be available for the account.
 - **News feed is not paged:** repeated `get_news_feed` calls returned different recommendations in testing, and there is no cursor to re-fetch a batch. Pass `refresh=True` to start over from the top.

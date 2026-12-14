@@ -28,7 +28,7 @@ The existing telegram-mcp fails at key scenarios:
 ## 3. Non-Goals
 
 - Sending, editing, or deleting messages
-- Media handling (file/photo downloads)
+- Automatic bulk downloads, external URL downloads, and video analysis
 - Managing groups, channels, or contacts
 - Real-time push notifications
 
@@ -195,6 +195,15 @@ Calls are not stable: in testing, repeated calls returned different recommendati
 An album is one item. Requires Telegram Premium.
 
 ---
+
+### 5.10 Message metadata and local attachments
+
+History, search, digests, and JSON exports can include media metadata and location details independently. Message history can include one level of replies. These options do not download attachments.
+
+- `get_message_photo` returns a static preview or full photo as an MCP image.
+- `download_attachment` saves one native file and returns the local path. Videos are files only.
+
+Both tools require stdio. They share a byte budget and reject transfers above the automatic limits without local user confirmation. The [attachment policy](../README.md#local-attachments) defines limits and supported content.
 
 ## 6. Implementation Notes
 

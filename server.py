@@ -1,7 +1,7 @@
 """
 telegram-mcp-light: Read-only Telegram MCP server via MTProto.
 
-Exposes 9 tools over stdio (default) and optional Streamable HTTP transport.
+Exposes 11 tools. Attachment transfers are available only over stdio.
 See documentation/PRD.md for full specification.
 """
 
@@ -18,15 +18,17 @@ from pathlib import Path
 from typing import Literal, Sequence
 
 from dotenv import load_dotenv
-from mcp.server.fastmcp import Context, FastMCP
+from mcp.server.fastmcp import Context, FastMCP, Image
 from telethon import TelegramClient
 
+from attachments import DownloadResult, fetch_attachment
 from client_manager import (
     TelethonClientManager,
     build_telegram_client,
     connect_and_authorize,
 )
-from config import HttpConfig, load_server_config, load_telegram_credentials
+from config import HttpConfig, TransferLimits, load_server_config, load_telegram_credentials
+from transfers import TransferGate
 from http_server import run_http_server
 from telethon.tl.functions.messages import (
     GetDialogFiltersRequest,
@@ -63,7 +65,9 @@ from tl_feed import GetForYouRequest
 # Constants
 # ---------------------------------------------------------------------------
 
-EXPORT_BASE_DIR = (Path.home() / "telegram-mcp-exports").resolve()
+_EXPORT_ROOT = Path.home() / "telegram-mcp-exports"
+EXPORT_BASE_DIR = _EXPORT_ROOT.resolve()
+ATTACHMENT_DIR = _EXPORT_ROOT / "attachments"
 
 
 # ---------------------------------------------------------------------------
@@ -76,6 +80,7 @@ class AppContext:
     client: TelegramClient | None = None
     manager: TelethonClientManager | None = None
     http_config: HttpConfig | None = None
+    transfers: TransferGate | None = None
 
 
 @dataclass
@@ -96,11 +101,12 @@ async def app_lifespan(server: FastMCP) -> AsyncIterator[AppContext]:
 
     load_dotenv()
     creds = load_telegram_credentials(os.environ, require_explicit_session=False)
+    transfers = TransferGate(TransferLimits.from_env(os.environ))
     client = build_telegram_client(creds)
     await connect_and_authorize(client)
 
     try:
-        yield AppContext(client=client)
+        yield AppContext(client=client, transfers=transfers)
     finally:
         await client.disconnect()
 
@@ -429,6 +435,47 @@ async def get_messages(
             await _add_replies(client, chat_id, results, peer_ids, options)
         _check_response_size(results, http_config)
         return results
+
+
+async def _attachment(ctx: Context, chat_id: int, message_id: int, operation, request_approval: bool):
+    state = ctx.request_context.lifespan_context
+    if _get_http_config(ctx) is not None or getattr(state, "manager", None) is not None:
+        raise ValueError("Attachment transfers are disabled over HTTP")
+    async with _acquire_client(ctx) as client:
+        try:
+            return await fetch_attachment(
+                client, state.transfers, chat_id, message_id, operation, request_approval, ATTACHMENT_DIR,
+            )
+        except TimeoutError as exc:
+            raise ValueError("Attachment transfer timed out; no automatic restart") from exc
+
+
+@mcp.tool()
+async def get_message_photo(
+    ctx: Context,
+    chat_id: int,
+    message_id: int,
+    quality: Literal["preview", "full"] = "preview",
+    request_approval: bool = False,
+) -> Image:
+    """Show one still photo to the model (stdio only). Prefer preview over full size.
+    If approval_required, ask the user first. Only then set request_approval to
+    open the local confirmation dialog. Never retry automatically."""
+    return await _attachment(ctx, chat_id, message_id, quality, request_approval)
+
+
+@mcp.tool()
+async def download_attachment(
+    ctx: Context,
+    chat_id: int,
+    message_id: int,
+    request_approval: bool = False,
+) -> DownloadResult:
+    """Save one native attachment to a private local file (stdio only). No video analysis.
+    Check include_media metadata before downloads. For large batches, ask the user
+    about the entire batch first. If approval_required, ask before setting
+    request_approval to open the local confirmation dialog. Never retry automatically."""
+    return await _attachment(ctx, chat_id, message_id, "download", request_approval)
 
 
 @mcp.tool()
