@@ -24,6 +24,29 @@ class TelegramCredentials:
 
 
 @dataclass(frozen=True)
+class TransferLimits:
+    preview: int = 1 << 20
+    full: int = 8 << 20
+    download: int = 100 << 20
+    automatic: int = 5 << 20
+    budget: int = 10 << 20
+    idle_seconds: int = 10
+    total_seconds: int = 45
+
+    @classmethod
+    def from_env(cls, env: Mapping[str, str]) -> TransferLimits:
+        return cls(
+            preview=_env_int(env, 'MCP_PREVIEW_BYTES', cls.preview, minimum=1),
+            full=_env_int(env, 'MCP_PHOTO_BYTES', cls.full, minimum=1),
+            download=_env_int(env, 'MCP_DOWNLOAD_BYTES', cls.download, minimum=1),
+            automatic=_env_int(env, 'MCP_AUTO_BYTES', cls.automatic, minimum=0),
+            budget=_env_int(env, 'MCP_SESSION_BYTES', cls.budget, minimum=0),
+            idle_seconds=_env_int(env, 'MCP_TRANSFER_IDLE_SECONDS', cls.idle_seconds, minimum=1),
+            total_seconds=_env_int(env, 'MCP_TRANSFER_SECONDS', cls.total_seconds, minimum=1),
+        )
+
+
+@dataclass(frozen=True)
 class HttpConfig:
     host: str
     port: int
