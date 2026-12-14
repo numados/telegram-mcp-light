@@ -1,0 +1,31 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "telegram-cloud-monitor",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-06-01",
+  "durable_objects": {
+    "bindings": [
+      {
+        "name": "MONITOR_OWNER",
+        "class_name": "MonitorOwnerDO"
+      }
+    ]
+  },
+  "migrations": [
+    {
+      "tag": "v1",
+      "new_sqlite_classes": ["MonitorOwnerDO"]
+    }
+  ],
+  "vars": {
+    "MONITOR_RENDER_URL": "https://example.onrender.com",
+    "MONITOR_NAME": "Monitor",
+    "MONITOR_TIMEZONE": "UTC",
+    "MONITOR_SOURCE_ALIASES": "source_a,source_b",
+    "GLM_BASE_URL": "https://api.z.ai/api/paas/v4",
+    "GLM_MODEL": "glm-4.7-flash",
+    "DEEPSEEK_BASE_URL": "https://api.deepseek.com",
+    "DEEPSEEK_MODEL": "deepseek-flash",
+    "AI_DATA_CONSENT": "false"
+  }
+}

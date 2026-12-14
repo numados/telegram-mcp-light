@@ -1,0 +1,344 @@
+/**
+ * Single poll cycle orchestration: read incremental changes across configured
+ * sources, enforce active-hours pause policy, analyze, commit atomically, and
+ * flush live channel outbox.
+ */
+
+import { analyzeMessages } from "./analysis.js";
+import { flushOutbox, type BotApiClient, type FlushOutboxResult } from "./delivery.js";
+import { renderDigestHtml } from "./formatter.js";
+import type { LlmClient } from "./providers.js";
+import { currentWindowBounds, isWithinWindow } from "./schedule.js";
+import {
+  normalizeWireMessage,
+  SourceVersionMismatchError,
+} from "./sources/telegram.js";
+import type { MonitorStore, UpsertEventInput } from "./state.js";
+import type {
+  MessageRef,
+  MonitorMode,
+  MonitorProfile,
+  SourceMessage,
+  SourceReader,
+} from "./types.js";
+
+export interface PollOutcome {
+  status: "disabled" | "outside_window" | "initialized" | "noop" | "notified" | "preview" | "error";
+  fetchedCount: number;
+  analyzedCount: number;
+  skippedOffHours: number;
+  eventsCount: number;
+  tipsCount: number;
+  previewHtml: string | null;
+  delivery?: FlushOutboxResult;
+  error?: string;
+}
+
+function shortHash(input: string): string {
+  let h = 0x811c9dc5;
+  for (let i = 0; i < input.length; i++) {
+    h ^= input.charCodeAt(i);
+    h = Math.imul(h, 0x01000193);
+  }
+  return (h >>> 0).toString(16).padStart(8, "0");
+}
+
+function refKey(ref: MessageRef): string {
+  return `${ref.source}:${ref.messageId}`;
+}
+
+export async function runMonitorPoll(params: {
+  store: MonitorStore;
+  reader: SourceReader;
+  bot?: BotApiClient | null;
+  llmClient: LlmClient | null;
+  profile: MonitorProfile;
+  mode: MonitorMode;
+  aiDataConsent: boolean;
+  allowSyntheticBypass?: boolean;
+  nowMs: number;
+  nowFn?: () => number;
+  maxPagesPerSource?: number;
+  pageLimit?: number;
+}): Promise<PollOutcome> {
+  const {
+    store,
+    reader,
+    bot,
+    llmClient,
+    profile,
+    mode,
+    aiDataConsent,
+    allowSyntheticBypass = false,
+    nowMs,
+  } = params;
+  const nowFn = params.nowFn ?? (() => nowMs);
+  const maxPages = params.maxPagesPerSource ?? 5;
+  const pageLimit = params.pageLimit ?? 50;
+
+  if (mode === "live") {
+    if (!profile.enabled) {
+      return {
+        status: "disabled",
+        fetchedCount: 0,
+        analyzedCount: 0,
+        skippedOffHours: 0,
+        eventsCount: 0,
+        tipsCount: 0,
+        previewHtml: null,
+      };
+    }
+    if (!isWithinWindow(profile.schedule, nowMs)) {
+      return {
+        status: "outside_window",
+        fetchedCount: 0,
+        analyzedCount: 0,
+        skippedOffHours: 0,
+        eventsCount: 0,
+        tipsCount: 0,
+        previewHtml: null,
+      };
+    }
+  }
+
+  const bounds = mode === "live" ? currentWindowBounds(profile.schedule, nowMs) : null;
+  const newCursors: Array<{ alias: string; sourceVersion: string; lastMessageId: number }> = [];
+  const allFetched: SourceMessage[] = [];
+  let initializedOnly = true;
+
+  try {
+    for (const alias of profile.sourceAliases) {
+      if (bounds && nowFn() >= bounds.endMs) {
+        break;
+      }
+      const existing = store.getCursor(profile.id, mode, alias);
+      if (!existing) {
+        const head = await reader.readHead(alias);
+        newCursors.push({
+          alias,
+          sourceVersion: head.source_version,
+          lastMessageId: head.scanned_through,
+        });
+        continue;
+      }
+
+      initializedOnly = false;
+      let afterId = existing.lastMessageId;
+      let sourceVersion = existing.sourceVersion;
+
+      for (let pageIndex = 0; pageIndex < maxPages; pageIndex++) {
+        if (bounds && nowFn() >= bounds.endMs) {
+          break;
+        }
+        try {
+          const page = await reader.readChanges({
+            alias,
+            afterId,
+            limit: pageLimit,
+            expectedSourceVersion: sourceVersion,
+          });
+          for (const wire of page.items) {
+            allFetched.push(normalizeWireMessage(alias, wire));
+          }
+          afterId = Math.max(afterId, page.scanned_through);
+          sourceVersion = page.source_version;
+          if (!page.has_more) break;
+        } catch (err) {
+          if (err instanceof SourceVersionMismatchError) {
+            // Fail closed: do NOT silently skip messages by resetting cursor to head.
+            throw new Error(
+              `Source '${alias}' version changed to '${err.currentSourceVersion}'. Verify binding and run /reset_source ${alias} to re-initialize cursor.`,
+            );
+          }
+          throw err;
+        }
+      }
+
+      newCursors.push({ alias, sourceVersion, lastMessageId: afterId });
+    }
+
+    if (initializedOnly && allFetched.length === 0) {
+      store.commitPollBatch({
+        monitorId: profile.id,
+        mode,
+        expectedProfileVersion: profile.version,
+        cursors: newCursors,
+        events: [],
+        messagesProcessedDelta: 0,
+        nowMs,
+      });
+      return {
+        status: "initialized",
+        fetchedCount: 0,
+        analyzedCount: 0,
+        skippedOffHours: 0,
+        eventsCount: 0,
+        tipsCount: 0,
+        previewHtml: null,
+      };
+    }
+
+    // Apply pausePolicy: under "skip", drop messages posted outside working hours
+    // while preserving late-window messages (e.g. 21:55 inside [07:00, 22:00)).
+    let eligibleMessages: SourceMessage[] = allFetched;
+    let skippedOffHours = 0;
+    if (profile.schedule.pausePolicy === "skip") {
+      eligibleMessages = [];
+      for (const m of allFetched) {
+        if (m.dateIso && !Number.isNaN(Date.parse(m.dateIso))) {
+          if (!isWithinWindow(profile.schedule, Date.parse(m.dateIso))) {
+            skippedOffHours += 1;
+            continue;
+          }
+        }
+        eligibleMessages.push(m);
+      }
+    }
+
+    // Re-check active window right before starting external AI analysis
+    const beforeAiNow = nowFn();
+    if (bounds && beforeAiNow >= bounds.endMs) {
+      return {
+        status: "outside_window",
+        fetchedCount: allFetched.length,
+        analyzedCount: 0,
+        skippedOffHours,
+        eventsCount: 0,
+        tipsCount: 0,
+        previewHtml: null,
+      };
+    }
+
+    const activeEvents = store.listActiveEvents(profile.id, mode, beforeAiNow);
+    const analysis = await analyzeMessages({
+      profile,
+      messages: eligibleMessages,
+      activeEvents,
+      ledger: store.budget,
+      llmClient,
+      aiDataConsent,
+      allowSyntheticBypass,
+      nowMs: beforeAiNow,
+    });
+
+    const digestHtml = renderDigestHtml({
+      profile,
+      analysis,
+      messages: eligibleMessages,
+      nowMs,
+      isPreview: mode === "dry_run",
+    });
+
+    const byRef = new Map<string, SourceMessage>();
+    for (const m of eligibleMessages) {
+      byRef.set(refKey({ source: m.source, messageId: m.messageId }), m);
+    }
+
+    const eventInputs: UpsertEventInput[] = analysis.events.map((ev) => {
+      const refs = ev.messageRefs
+        .map((r) => byRef.get(refKey(r)))
+        .filter((m): m is SourceMessage => Boolean(m));
+      const timestamps = refs
+        .map((m) => m.dateIso)
+        .filter((d): d is string => Boolean(d))
+        .sort();
+      const locMsg = ev.locationRef ? byRef.get(refKey(ev.locationRef)) : undefined;
+      const firstIso = timestamps[0] ?? new Date(nowMs).toISOString();
+      const lastIso = timestamps[timestamps.length - 1] ?? firstIso;
+      return {
+        eventKey: ev.eventKey,
+        status:
+          ev.action === "resolve_event"
+            ? "resolved"
+            : ev.action === "update_event"
+              ? "updated"
+              : "active",
+        area: ev.area,
+        summary: ev.summary,
+        firstSeenIso: firstIso,
+        lastSeenIso: lastIso,
+        latitude: locMsg?.location?.latitude ?? null,
+        longitude: locMsg?.location?.longitude ?? null,
+        sourceLink: refs[0]?.link ?? null,
+        sourceRefsJson: JSON.stringify(ev.messageRefs),
+      };
+    });
+
+    const cursorDigest = newCursors
+      .map((c) => `${c.alias}=${c.lastMessageId}`)
+      .sort()
+      .join(",");
+    const outboxPayload =
+      mode === "live" && digestHtml
+        ? {
+            idempotencyKey: `${profile.id}:${mode}:v${profile.version}:${shortHash(cursorDigest)}`,
+            destinationChatId: profile.destinationChatId,
+            payloadText: digestHtml,
+          }
+        : undefined;
+
+    store.commitPollBatch({
+      monitorId: profile.id,
+      mode,
+      expectedProfileVersion: profile.version,
+      cursors: newCursors,
+      events: eventInputs,
+      outbox: outboxPayload,
+      messagesProcessedDelta: eligibleMessages.length,
+      nowMs,
+    });
+
+    let delivery: FlushOutboxResult | undefined;
+    if (mode === "live" && bot) {
+      delivery = await flushOutbox({
+        store,
+        bot,
+        profile,
+        mode,
+        nowMs: nowFn(),
+        nowFn,
+      });
+      if (delivery.failed > 0 || delivery.uncertain > 0 || delivery.blockedByUncertain) {
+        const deliveryErr = delivery.lastError ?? "Channel delivery failed";
+        store.recordRunError(profile.id, deliveryErr, nowFn());
+        return {
+          status: "error",
+          fetchedCount: allFetched.length,
+          analyzedCount: eligibleMessages.length,
+          skippedOffHours,
+          eventsCount: analysis.events.length,
+          tipsCount: analysis.tips.length,
+          previewHtml: digestHtml,
+          delivery,
+          error: deliveryErr,
+        };
+      }
+    }
+
+    return {
+      status: mode === "dry_run" ? "preview" : digestHtml ? "notified" : "noop",
+      fetchedCount: allFetched.length,
+      analyzedCount: eligibleMessages.length,
+      skippedOffHours,
+      eventsCount: analysis.events.length,
+      tipsCount: analysis.tips.length,
+      previewHtml: digestHtml,
+      delivery,
+    };
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err);
+    if (mode === "live") {
+      store.recordRunError(profile.id, message, nowMs);
+    }
+    return {
+      status: "error",
+      fetchedCount: allFetched.length,
+      analyzedCount: 0,
+      skippedOffHours: 0,
+      eventsCount: 0,
+      tipsCount: 0,
+      previewHtml: null,
+      error: message,
+    };
+  }
+}
