@@ -78,6 +78,7 @@ class FakeTelethonClient:
         self.messages = sorted(messages, key=lambda m: m.id)
         self.parents = parents or {m.id: m for m in self.messages}
         self.get_entity = AsyncMock(return_value=chat)
+        self.send_read_acknowledge = AsyncMock(return_value=True)
         self.get_messages_calls: list = []
 
     async def iter_messages(self, entity, *, min_id=0, reverse=False, limit=None, reply_to=None):
@@ -398,6 +399,46 @@ class MonitorHttpEndpointTest(unittest.TestCase):
             self.assertEqual(len(body["items"]), 1)
             self.assertNotIn("sender", body["items"][0])
             self.assertEqual(manager.lease_calls, 1)
+
+            # POST /monitor/ack is 403 when mark_read is False (no extra lease!)
+            denied_ack = client.post(
+                "/monitor/ack",
+                headers={"host": "testserver", "authorization": f"Bearer {'k' * 32}"},
+                json={"alias": "source_a", "max_id": 10},
+            )
+            self.assertEqual(denied_ack.status_code, 403)
+            self.assertEqual(manager.lease_calls, 1)
+
+    def test_monitor_ack_succeeds_when_enabled(self):
+        mon_cfg = MonitorHttpConfig(
+            auth_token="k" * 32,
+            sources={
+                "source_a": MonitorSourceBinding(
+                    alias="source_a", chat_id=CHAT_ID, mark_read=True, source_version="v2"
+                )
+            },
+        )
+        app, manager = self._build_app(mon_cfg)
+        with TestClient(app) as client:
+            bad_id = client.post(
+                "/monitor/ack",
+                headers={"host": "testserver", "authorization": f"Bearer {'k' * 32}"},
+                json={"alias": "source_a", "max_id": 0},
+            )
+            self.assertEqual(bad_id.status_code, 400)
+            self.assertEqual(manager.lease_calls, 0)
+
+            ok = client.post(
+                "/monitor/ack",
+                headers={"host": "testserver", "authorization": f"Bearer {'k' * 32}"},
+                json={"alias": "source_a", "max_id": 10, "expected_source_version": "v2"},
+            )
+            self.assertEqual(ok.status_code, 200)
+            self.assertEqual(ok.json()["acked_through"], 10)
+            self.assertTrue(ok.json()["success"])
+            manager.client.send_read_acknowledge.assert_awaited_once()
+            _, kwargs = manager.client.send_read_acknowledge.call_args
+            self.assertEqual(kwargs["max_id"], 10)
 
 
 if __name__ == "__main__":

@@ -29,6 +29,7 @@
     "DEEPSEEK_REASONING_EFFORT": "low",
     "MONITOR_DAILY_BUDGET_USD": "0",
     "MONITOR_MONTHLY_BUDGET_USD": "0",
+    "MONITOR_MARK_READ": "false",
     "AI_DATA_CONSENT": "false"
   }
 }

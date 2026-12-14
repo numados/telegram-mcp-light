@@ -225,6 +225,7 @@ export class MonitorOwnerDO extends DurableObject<MonitorEnv> {
         const llmClient =
           deps && "llmClient" in deps ? deps.llmClient ?? null : this.buildLlmClient(profile);
         const aiDataConsent = this.env.AI_DATA_CONSENT === "true";
+        const markRead = this.env.MONITOR_MARK_READ === "true";
 
         outcome = await runMonitorPoll({
           store: this.store,
@@ -234,6 +235,7 @@ export class MonitorOwnerDO extends DurableObject<MonitorEnv> {
           profile,
           mode: "live",
           aiDataConsent,
+          markRead,
           nowMs,
           nowFn,
         });

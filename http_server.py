@@ -21,7 +21,7 @@ from starlette.routing import Mount, Route, get_route_path
 
 from client_manager import TelethonClientManager
 from config import HttpConfig, MonitorHttpConfig
-from monitor_reader import read_monitor_changes
+from monitor_reader import ack_monitor_read, read_monitor_changes
 
 _MAX_MONITOR_REQUEST_BYTES = 16_384
 
@@ -95,44 +95,44 @@ def _parse_iso_datetime(raw: Any) -> datetime | None:
     return dt
 
 
-def _make_monitor_endpoint(
+def _make_monitor_endpoints(
     monitor_config: MonitorHttpConfig,
     security_settings: TransportSecuritySettings,
     manager: TelethonClientManager,
-) -> Callable[[Request], Any]:
+) -> tuple[Callable[[Request], Any], Callable[[Request], Any]]:
     expected_token = monitor_config.auth_token.encode("ascii")
     security = TransportSecurityMiddleware(security_settings)
 
-    async def monitor_changes(request: Request) -> Response:
+    async def _parse_authenticated_binding(request: Request):
         provided = _extract_bearer_token(request.scope.get("headers", []))
         if provided is None or not hmac.compare_digest(provided, expected_token):
-            return _unauthorized_response()
+            return None, None, _unauthorized_response()
 
         security_error = await security.validate_request(request, is_post=True)
         if security_error is not None:
-            return security_error
+            return None, None, security_error
 
         body = await request.body()
         if len(body) > _MAX_MONITOR_REQUEST_BYTES:
-            return JSONResponse({"error": "Request body too large"}, status_code=413)
+            return None, None, JSONResponse({"error": "Request body too large"}, status_code=413)
         try:
             payload = json.loads(body.decode("utf-8"))
         except (UnicodeDecodeError, json.JSONDecodeError):
-            return JSONResponse({"error": "Invalid JSON body"}, status_code=400)
+            return None, None, JSONResponse({"error": "Invalid JSON body"}, status_code=400)
         if not isinstance(payload, dict):
-            return JSONResponse({"error": "Request body must be a JSON object"}, status_code=400)
+            return None, None, JSONResponse({"error": "Request body must be a JSON object"}, status_code=400)
 
         alias = payload.get("alias")
         if not isinstance(alias, str) or alias not in monitor_config.sources:
-            return JSONResponse({"error": "Unknown or missing source alias"}, status_code=400)
+            return None, None, JSONResponse({"error": "Unknown or missing source alias"}, status_code=400)
         binding = monitor_config.sources[alias]
 
         expected_version = payload.get("expected_source_version")
         if expected_version is not None:
             if not isinstance(expected_version, str):
-                return JSONResponse({"error": "expected_source_version must be a string"}, status_code=400)
+                return None, None, JSONResponse({"error": "expected_source_version must be a string"}, status_code=400)
             if expected_version != binding.source_version:
-                return JSONResponse(
+                return None, None, JSONResponse(
                     {
                         "error": "source_version_mismatch",
                         "current_source_version": binding.source_version,
@@ -140,6 +140,12 @@ def _make_monitor_endpoint(
                     status_code=409,
                     headers={"Cache-Control": "no-store"},
                 )
+        return payload, binding, None
+
+    async def monitor_changes(request: Request) -> Response:
+        payload, binding, err = await _parse_authenticated_binding(request)
+        if err is not None:
+            return err
 
         mode = payload.get("mode", "changes")
         if mode not in ("head", "changes"):
@@ -179,7 +185,31 @@ def _make_monitor_endpoint(
 
         return JSONResponse(result, status_code=200, headers={"Cache-Control": "no-store"})
 
-    return monitor_changes
+    async def monitor_ack(request: Request) -> Response:
+        payload, binding, err = await _parse_authenticated_binding(request)
+        if err is not None:
+            return err
+        if not binding.mark_read:
+            return JSONResponse(
+                {"error": "mark_read is not enabled for this source"},
+                status_code=403,
+                headers={"Cache-Control": "no-store"},
+            )
+        max_id = payload.get("max_id")
+        if isinstance(max_id, bool) or not isinstance(max_id, int) or max_id < 1:
+            return JSONResponse({"error": "max_id must be a positive integer"}, status_code=400)
+
+        try:
+            async with manager.lease() as client:
+                result = await ack_monitor_read(client, binding, max_id=max_id)
+        except PermissionError as exc:
+            return JSONResponse({"error": str(exc)}, status_code=403, headers={"Cache-Control": "no-store"})
+        except ValueError as exc:
+            return JSONResponse({"error": str(exc)}, status_code=400, headers={"Cache-Control": "no-store"})
+
+        return JSONResponse(result, status_code=200, headers={"Cache-Control": "no-store"})
+
+    return monitor_changes, monitor_ack
 
 
 def create_http_app(
@@ -219,13 +249,11 @@ def create_http_app(
         Route("/healthz", endpoint=healthz, methods=["GET", "HEAD"]),
     ]
     if http_config.monitor is not None:
-        routes.append(
-            Route(
-                "/monitor/changes",
-                endpoint=_make_monitor_endpoint(http_config.monitor, security_settings, manager),
-                methods=["POST"],
-            )
+        changes_ep, ack_ep = _make_monitor_endpoints(
+            http_config.monitor, security_settings, manager
         )
+        routes.append(Route("/monitor/changes", endpoint=changes_ep, methods=["POST"]))
+        routes.append(Route("/monitor/ack", endpoint=ack_ep, methods=["POST"]))
     routes.append(Mount("/", app=protected_mcp_app))
 
     return Starlette(routes=routes, lifespan=lifespan)

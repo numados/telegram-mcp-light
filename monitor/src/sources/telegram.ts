@@ -51,7 +51,9 @@ export function normalizeWireMessage(
 }
 
 export class TelegramMonitorReader implements SourceReader {
+  private readonly baseUrl: string;
   private readonly endpointUrl: string;
+  private readonly ackUrl: string;
   private readonly authToken: string;
   private readonly fetchImpl: typeof fetch;
   private readonly timeoutMs: number;
@@ -65,10 +67,42 @@ export class TelegramMonitorReader implements SourceReader {
     if (!options.renderBaseUrl || !options.authToken) {
       throw new Error("Render URL and monitor reader token are required.");
     }
-    this.endpointUrl = `${options.renderBaseUrl.replace(/\/+$/, "")}/monitor/changes`;
+    this.baseUrl = options.renderBaseUrl.replace(/\/+$/, "");
+    this.endpointUrl = `${this.baseUrl}/monitor/changes`;
+    this.ackUrl = `${this.baseUrl}/monitor/ack`;
     this.authToken = options.authToken;
     this.fetchImpl = options.fetchImpl ?? ((input, init) => fetch(input, init));
     this.timeoutMs = options.timeoutMs ?? 25_000;
+  }
+
+  async ackRead(params: {
+    alias: string;
+    maxId: number;
+    expectedSourceVersion?: string;
+  }): Promise<void> {
+    const body: Record<string, unknown> = {
+      alias: params.alias,
+      max_id: params.maxId,
+    };
+    if (params.expectedSourceVersion !== undefined) {
+      body.expected_source_version = params.expectedSourceVersion;
+    }
+    const response = await this.fetchImpl(this.ackUrl, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${this.authToken}`,
+      },
+      body: JSON.stringify(body),
+      signal: AbortSignal.timeout(this.timeoutMs),
+    });
+    if (!response.ok) {
+      const errBody = await response.text().catch(() => "");
+      throw new SourceFetchError(
+        response.status,
+        errBody.slice(0, 200) || response.statusText,
+      );
+    }
   }
 
   async readHead(alias: string): Promise<MonitorPageResponse> {

@@ -58,6 +58,7 @@ class MonitorSourceBinding:
     include_location: bool = True
     include_media: bool = True
     include_replies: bool = True
+    mark_read: bool = False
     source_version: str = "1"
 
 
@@ -219,7 +220,9 @@ def _validate_ascii_token(raw: str | None, name: str) -> str:
     return token
 
 
-def _parse_monitor_sources(raw: str) -> dict[str, MonitorSourceBinding]:
+def _parse_monitor_sources(
+    raw: str, *, default_mark_read: bool = False
+) -> dict[str, MonitorSourceBinding]:
     try:
         parsed = json.loads(raw)
     except json.JSONDecodeError as exc:
@@ -248,6 +251,9 @@ def _parse_monitor_sources(raw: str) -> dict[str, MonitorSourceBinding]:
             if not isinstance(val, bool):
                 raise ValueError(f"Monitor source {alias!r} {flag} must be a boolean.")
             flags[flag] = val
+        mark_read = entry.get("mark_read", default_mark_read)
+        if not isinstance(mark_read, bool):
+            raise ValueError(f"Monitor source {alias!r} mark_read must be a boolean.")
         version = entry.get("version", "1")
         if not isinstance(version, str) or not version.strip() or len(version.strip()) > 64:
             raise ValueError(f"Monitor source {alias!r} version must be a non-empty string (<= 64 chars).")
@@ -258,6 +264,7 @@ def _parse_monitor_sources(raw: str) -> dict[str, MonitorSourceBinding]:
             include_location=flags["include_location"],
             include_media=flags["include_media"],
             include_replies=flags["include_replies"],
+            mark_read=mark_read,
             source_version=version.strip(),
         )
     return sources
@@ -277,7 +284,8 @@ def _load_monitor_config(
     token = _validate_ascii_token(raw_token, "MCP_MONITOR_AUTH_TOKEN")
     if hmac.compare_digest(token.encode("ascii"), mcp_auth_token.encode("ascii")):
         raise ValueError("MCP_MONITOR_AUTH_TOKEN must differ from MCP_AUTH_TOKEN.")
-    sources = _parse_monitor_sources(raw_sources)
+    default_mark_read = _env_bool(values, "MCP_MONITOR_MARK_READ", False)
+    sources = _parse_monitor_sources(raw_sources, default_mark_read=default_mark_read)
     max_limit = _env_int(values, "MCP_MONITOR_MAX_LIMIT", 50, minimum=1)
     if max_limit > 200:
         raise ValueError("MCP_MONITOR_MAX_LIMIT must be at most 200.")

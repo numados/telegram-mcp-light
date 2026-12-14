@@ -585,6 +585,8 @@ describe("End-to-end scheduled polling, working hours, and delivery recovery", (
           skipped_count: 0,
         })),
       };
+      const ackMock = vi.fn(async () => undefined);
+      okReader.ackRead = ackMock;
       const out403 = await runMonitorPoll({
         store,
         reader: okReader,
@@ -593,11 +595,54 @@ describe("End-to-end scheduled polling, working hours, and delivery recovery", (
         profile,
         mode: "live",
         aiDataConsent: false,
+        markRead: true,
         nowMs: Date.parse("2027-06-15T05:20:00Z"),
       });
       expect(out403.status).toBe("error");
       expect(out403.error).toContain("403");
       expect(store.getRunStatus(profile.id, null).lastError).toContain("403");
+      // Never mark read when channel delivery failed!
+      expect(ackMock).not.toHaveBeenCalled();
+
+      // 4. Successful live poll with markRead=true calls ackRead with scanned cursor
+      const botOk = new RecordingBot();
+      const readerNext: SourceReader = {
+        readHead: vi.fn(),
+        readChanges: vi.fn(async () => ({
+          alias: "source_a",
+          source_version: "v1",
+          mode: "changes" as const,
+          items: [
+            {
+              message_id: 102,
+              date: "2027-06-15T05:25:00+00:00",
+              text: "Привет всем",
+              topic_id: null,
+            },
+          ],
+          scanned_through: 102,
+          has_more: false,
+          skipped_count: 0,
+        })),
+        ackRead: ackMock,
+      };
+      const outOk = await runMonitorPoll({
+        store,
+        reader: readerNext,
+        bot: botOk,
+        llmClient: null,
+        profile,
+        mode: "live",
+        aiDataConsent: false,
+        markRead: true,
+        nowMs: Date.parse("2027-06-15T05:30:00Z"),
+      });
+      expect(outOk.status).toBe("noop");
+      expect(ackMock).toHaveBeenCalledWith({
+        alias: "source_a",
+        maxId: 102,
+        expectedSourceVersion: "v1",
+      });
     });
   });
 

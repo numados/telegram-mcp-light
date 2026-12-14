@@ -55,6 +55,7 @@ export async function runMonitorPoll(params: {
   profile: MonitorProfile;
   mode: MonitorMode;
   aiDataConsent: boolean;
+  markRead?: boolean;
   allowSyntheticBypass?: boolean;
   nowMs: number;
   nowFn?: () => number;
@@ -69,6 +70,7 @@ export async function runMonitorPoll(params: {
     profile,
     mode,
     aiDataConsent,
+    markRead = false,
     allowSyntheticBypass = false,
     nowMs,
   } = params;
@@ -102,7 +104,12 @@ export async function runMonitorPoll(params: {
   }
 
   const bounds = mode === "live" ? currentWindowBounds(profile.schedule, nowMs) : null;
-  const newCursors: Array<{ alias: string; sourceVersion: string; lastMessageId: number }> = [];
+  const newCursors: Array<{
+    alias: string;
+    sourceVersion: string;
+    lastMessageId: number;
+    prevMessageId: number;
+  }> = [];
   const allFetched: SourceMessage[] = [];
   let initializedOnly = true;
 
@@ -118,6 +125,7 @@ export async function runMonitorPoll(params: {
           alias,
           sourceVersion: head.source_version,
           lastMessageId: head.scanned_through,
+          prevMessageId: head.scanned_through,
         });
         continue;
       }
@@ -154,7 +162,12 @@ export async function runMonitorPoll(params: {
         }
       }
 
-      newCursors.push({ alias, sourceVersion, lastMessageId: afterId });
+      newCursors.push({
+        alias,
+        sourceVersion,
+        lastMessageId: afterId,
+        prevMessageId: existing.lastMessageId,
+      });
     }
 
     if (initializedOnly && allFetched.length === 0) {
@@ -312,6 +325,26 @@ export async function runMonitorPoll(params: {
           delivery,
           error: deliveryErr,
         };
+      }
+    }
+
+    // Mark sources as read ONLY in live mode AFTER commit & successful delivery
+    if (mode === "live" && markRead && reader.ackRead) {
+      for (const cur of newCursors) {
+        if (cur.lastMessageId > cur.prevMessageId && cur.lastMessageId > 0) {
+          await reader
+            .ackRead({
+              alias: cur.alias,
+              maxId: cur.lastMessageId,
+              expectedSourceVersion: cur.sourceVersion,
+            })
+            .catch((ackErr) => {
+              console.error(
+                `ackRead failed for ${cur.alias}:`,
+                ackErr instanceof Error ? ackErr.message : String(ackErr),
+              );
+            });
+        }
       }
     }
 

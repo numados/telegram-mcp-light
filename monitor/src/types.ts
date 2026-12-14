@@ -235,6 +235,11 @@ export interface SourceReader {
     expectedSourceVersion?: string;
     sinceIso?: string;
   }): Promise<MonitorPageResponse>;
+  ackRead?(params: {
+    alias: string;
+    maxId: number;
+    expectedSourceVersion?: string;
+  }): Promise<void>;
 }
 
 export interface MonitorEnv {
@@ -257,6 +262,8 @@ export interface MonitorEnv {
   DEEPSEEK_REASONING_EFFORT?: string;
   MONITOR_DAILY_BUDGET_USD?: string;
   MONITOR_MONTHLY_BUDGET_USD?: string;
+  /** When "true", acknowledges processed messages as read on Render (requires MCP_MONITOR_MARK_READ=1). */
+  MONITOR_MARK_READ?: string;
   /** Must be explicitly "true" before any real messages are sent to an external AI provider. */
   AI_DATA_CONSENT?: string;
 }

@@ -12,6 +12,7 @@ from datetime import datetime, timezone
 from typing import Any, Literal, NotRequired, TypedDict
 
 from telethon import types, utils
+from telethon.tl.functions.messages import ReadDiscussionRequest
 
 from config import MonitorSourceBinding
 from helpers import format_message
@@ -42,6 +43,13 @@ class MonitorPage(TypedDict):
     scanned_through: int
     has_more: bool
     skipped_count: int
+
+
+class MonitorAckResult(TypedDict):
+    alias: str
+    source_version: str
+    acked_through: int
+    success: bool
 
 
 _ENVELOPE_OVERHEAD_BYTES = 256
@@ -325,4 +333,34 @@ async def read_monitor_changes(
         "scanned_through": scanned_through,
         "has_more": has_more,
         "skipped_count": skipped_count,
+    }
+
+
+async def ack_monitor_read(
+    client: Any,
+    binding: MonitorSourceBinding,
+    *,
+    max_id: int,
+) -> MonitorAckResult:
+    """Mark a configured source chat/topic as read up to max_id (opt-in only)."""
+    if not binding.mark_read:
+        raise PermissionError("mark_read is not enabled for this source.")
+    if isinstance(max_id, bool) or not isinstance(max_id, int) or max_id < 1:
+        raise ValueError("max_id must be a positive integer.")
+
+    chat = await client.get_entity(binding.chat_id)
+    if binding.topic_id is not None:
+        await client(ReadDiscussionRequest(
+            peer=chat,
+            msg_id=binding.topic_id,
+            read_max_id=max_id,
+        ))
+    else:
+        await client.send_read_acknowledge(chat, max_id=max_id)
+
+    return {
+        "alias": binding.alias,
+        "source_version": binding.source_version,
+        "acked_through": max_id,
+        "success": True,
     }

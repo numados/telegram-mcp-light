@@ -91,6 +91,20 @@ class ConfigTest(unittest.TestCase):
         self.assertIsNotNone(cfg_enabled.http.monitor)
         self.assertEqual(cfg_enabled.http.monitor.sources["source_a"].chat_id, -1001234567890)
         self.assertEqual(cfg_enabled.http.monitor.sources["source_a"].source_version, "v1")
+        self.assertFalse(cfg_enabled.http.monitor.sources["source_a"].mark_read)
+
+        # Global MCP_MONITOR_MARK_READ=1 enables mark_read unless overridden per source
+        cfg_ack = load_server_config(
+            [],
+            {
+                **base,
+                "MCP_MONITOR_AUTH_TOKEN": other_token,
+                "MCP_MONITOR_MARK_READ": "1",
+                "MCP_MONITOR_SOURCES": '{"a":{"chat_id":-1001},"b":{"chat_id":-1002,"mark_read":false}}',
+            },
+        )
+        self.assertTrue(cfg_ack.http.monitor.sources["a"].mark_read)
+        self.assertFalse(cfg_ack.http.monitor.sources["b"].mark_read)
 
         # Half-configured fails closed
         with self.assertRaises(ValueError):
