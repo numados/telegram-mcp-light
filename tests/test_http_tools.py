@@ -162,7 +162,7 @@ class HttpToolsTest(unittest.IsolatedAsyncioTestCase):
             project = tomllib.load(file)
         included = set(project["tool"]["hatch"]["build"]["targets"]["wheel"]["only-include"])
         expected = {
-            "server.py", "auth.py", "helpers.py", "schema.py", "tl_feed.py",
+            "server.py", "auth.py", "helpers.py", "media.py", "transfers.py", "schema.py", "tl_feed.py",
             "config.py", "client_manager.py", "http_server.py",
         }
         self.assertTrue(expected.issubset(included))

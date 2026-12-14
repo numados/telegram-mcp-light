@@ -349,6 +349,26 @@ async def list_topics(
         return results
 
 
+async def _add_replies(client, chat_id, rows, peer_ids, options):
+    """Reuse the page and fetch at most one batch of missing parents per call."""
+    parents = {row["message_id"]: row.copy() for row in rows}
+    missing = dict.fromkeys(
+        row["reply_to_message_id"] for row in rows
+        if "reply_to_message_id" in row and row["reply_to_message_id"] not in parents
+    )
+    if missing:
+        for msg in await client.get_messages(chat_id, ids=list(missing)[:100]):
+            if msg is not None and msg.id in missing:
+                parents[msg.id] = format_message(msg, **options)
+                peer_ids[msg.id] = msg.chat_id
+
+    for row in rows:
+        parent = parents.get(row.get("reply_to_message_id"))
+        if (parent and parent["topic_id"] == row["topic_id"]
+                and peer_ids[parent["message_id"]] == peer_ids[row["message_id"]]):
+            row["reply"] = parent
+
+
 @mcp.tool()
 async def get_messages(
     ctx: Context,
@@ -358,9 +378,15 @@ async def get_messages(
     from_date: date | None = None,
     to_date: date | None = None,
     unread_only: bool = False,
+    include_media: bool = False,
+    include_location: bool = False,
+    include_replies: bool = False,
 ) -> list[MessageInfo]:
     """Read messages from a chat or specific forum topic. Dates are YYYY-MM-DD.
-    Note: topic_id=1 (General) cannot be isolated and falls back to whole-chat scope."""
+    Note: topic_id=1 (General) cannot be isolated and falls back to whole-chat scope.
+    Set include_media for attachment and reply metadata, include_location for coordinates.
+    Set include_replies for one level of context (up to 100 missing same-topic parents)."""
+    options = dict(include_media=include_media, include_location=include_location)
     http_config = _get_http_config(ctx)
     _validate_message_limit(limit, http_config)
     async with _acquire_client(ctx) as client:
@@ -389,13 +415,18 @@ async def get_messages(
 
         from_dt = resolve_date(from_date) if from_date else None
         results: list[MessageInfo] = []
+        peer_ids = {}
         async for msg in client.iter_messages(chat_id, **kwargs):
             if from_dt and msg.date and msg.date < from_dt:
                 break
             if unread_only and msg.id <= read_max_id:
                 break
-            results.append(format_message(msg))
+            if include_replies:
+                peer_ids[msg.id] = msg.chat_id
+            results.append(format_message(msg, include_replies=include_replies, **options))
 
+        if include_replies:
+            await _add_replies(client, chat_id, results, peer_ids, options)
         _check_response_size(results, http_config)
         return results
 
@@ -436,10 +467,14 @@ async def search_history(
     from_date: date | None = None,
     to_date: date | None = None,
     limit: int = 100,
+    include_media: bool = False,
+    include_location: bool = False,
 ) -> list[MessageInfo]:
     """Search messages by keyword in a chat or topic. Use this to find messages
     containing a specific word or phrase. Telegram matches whole words (not substrings).
-    Works with any chat, group, channel, or forum topic."""
+    Works with any chat, group, channel, or forum topic.
+    Set include_media for attachment and reply metadata, include_location for coordinates."""
+    options = dict(include_media=include_media, include_location=include_location)
     if not query.strip():
         raise ValueError("Search query cannot be empty")
     http_config = _get_http_config(ctx)
@@ -458,7 +493,7 @@ async def search_history(
             async for msg in client.iter_messages(chat_id, **iter_kwargs):
                 if from_dt and msg.date and msg.date < from_dt:
                     break
-                results.append(format_message(msg))
+                results.append(format_message(msg, **options))
             _check_response_size(results, http_config)
             return results
 
@@ -491,7 +526,7 @@ async def search_history(
                 break
 
             for msg in resp.messages:
-                results.append(format_message(msg))
+                results.append(format_message(msg, **options))
 
             offset_id = resp.messages[-1].id
 
@@ -508,10 +543,14 @@ async def get_digest(
     sources: list[DigestSource] | None = None,
     folder_id: int | None = None,
     max_per_source: int = 10,
+    include_media: bool = False,
+    include_location: bool = False,
 ) -> list[DigestEntry]:
     """Aggregated unread digest across chats and topics. Provide explicit sources,
     a folder_id, or omit both to digest all unread chats. Forum groups are automatically
-    expanded into their unread topics."""
+    expanded into their unread topics.
+    Set include_media for attachment and reply metadata, include_location for coordinates."""
+    options = dict(include_media=include_media, include_location=include_location)
     http_config = _get_http_config(ctx)
     _validate_digest_max_per_source(max_per_source, http_config)
     _validate_digest_source_count(sources, http_config)
@@ -563,7 +602,7 @@ async def get_digest(
                     async for msg in client.iter_messages(entity, reply_to=topic.id, limit=max_per_source):
                         if msg.id <= topic_read_max:
                             break
-                        msgs.append(format_message(msg))
+                        msgs.append(format_message(msg, **options))
                     if msgs:
                         results.append({
                             "source": {
@@ -597,7 +636,7 @@ async def get_digest(
                 async for msg in client.iter_messages(entity, **iter_kwargs):
                     if msg.id <= read_max_id:
                         break
-                    msgs.append(format_message(msg))
+                    msgs.append(format_message(msg, **options))
 
                 if msgs:
                     source_info: dict = {"chat_id": cid, "title": title}
@@ -622,10 +661,14 @@ async def export_messages(
     format: Literal["json", "csv", "txt"] = "json",
     topic_id: int | None = None,
     output_path: str | None = None,
+    include_media: bool = False,
+    include_location: bool = False,
 ) -> ExportResult:
     """Export chat/topic messages to a file (JSON, CSV, or TXT). Files are written
     to ~/telegram-mcp-exports/. Provide output_path to choose a filename within
-    that directory. Dates are YYYY-MM-DD."""
+    that directory. Dates are YYYY-MM-DD.
+    Only JSON can include attachment metadata or explicit location details."""
+    options = dict(include_media=include_media, include_location=include_location)
     http_config = _get_http_config(ctx)
     _validate_date_range(from_date, to_date)
     if http_config is not None and not http_config.allow_export:
@@ -685,7 +728,7 @@ async def export_messages(
                     if msg.date and msg.date < from_dt:
                         continue
 
-                    row = format_message(msg)
+                    row = format_message(msg, **options) if format == "json" else format_message(msg)
                     count += 1
 
                     if format == "json":

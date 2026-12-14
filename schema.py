@@ -6,12 +6,62 @@ Named 'schema.py' (not 'types.py') to avoid shadowing Python's stdlib types modu
 from typing import Literal, NotRequired, TypedDict
 
 
-class MessageInfo(TypedDict):
+MediaKind = Literal[
+    "photo",
+    "video",
+    "audio",
+    "voice",
+    "document",
+    "sticker",
+    "animation",
+    "custom_emoji",
+    "contact",
+    "poll",
+    "dice",
+    "game",
+    "invoice",
+    "geo",
+    "venue",
+    "live_location",
+    "preview",
+    "service",
+    "unknown",
+]
+
+
+class MediaInfo(TypedDict):
+    kind: MediaKind
+    filename: NotRequired[str]
+    mime_type: NotRequired[str]
+    size: NotRequired[int]
+    width: NotRequired[int]
+    height: NotRequired[int]
+    duration_seconds: NotRequired[int | float]
+    grouped_id: NotRequired[str]
+
+
+class LocationInfo(TypedDict):
+    latitude: float
+    longitude: float
+    venue_name: NotRequired[str]
+    venue_address: NotRequired[str]
+    live_period: NotRequired[int]
+    live_expiry: NotRequired[str | None]
+
+
+class MessageInfoSummary(TypedDict):
     message_id: int
     sender: str | None
     text: str
     date: str | None
     topic_id: int | None
+    reply_to_message_id: NotRequired[int]
+    media: NotRequired[MediaInfo]
+    location: NotRequired[LocationInfo]
+
+
+class MessageInfo(MessageInfoSummary):
+    reply: NotRequired[MessageInfoSummary]
 
 
 class UnreadChat(TypedDict):

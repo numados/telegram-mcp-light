@@ -27,6 +27,17 @@ A focused alternative to existing Telegram MCP servers — better forum topic su
 | `export_messages` | Export message history to JSON, CSV, or TXT |
 | `get_news_feed` | Read the latest posts from Telegram's "For You" news feed, optionally filtered by topic |
 
+### Message details
+
+`get_messages`, `search_history`, `get_digest`, and JSON exports accept two optional flags:
+
+- `include_media=true` adds attachment information, such as the type, size in bytes, filename, and album ID. It does not download files.
+- `include_location=true` adds available coordinates, venue details, and live location timing. A location is a snapshot, not a subscription.
+
+`get_messages` also accepts `include_replies=true`. It returns one level of replies in the same chat and topic. It uses messages in the page first, then requests up to 100 missing originals. Deleted or unavailable originals can have an ID without a `reply` object.
+
+All flags default to `false`. CSV and TXT keep their original format. Search still matches message text, not the contents of attachments.
+
 ## Prerequisites
 
 - Python 3.10+
