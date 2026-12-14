@@ -39,6 +39,12 @@ export_*.txt
 # Planning artifacts
 .planning/
 
+# Cloud monitor package
+monitor/node_modules/
+monitor/.wrangler/
+monitor/dist/
+monitor/.dev.vars
+
 # IDEs
 .vscode/
 .idea/

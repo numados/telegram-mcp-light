@@ -201,6 +201,8 @@ The following settings are the single source of truth for remote HTTP configurat
 
 CLI options `--transport`, `--host`, and `--port` override their corresponding environment settings. HTTP mode also exposes unauthenticated `GET`/`HEAD /healthz` for platform health checks. All `/mcp` requests require `Authorization: Bearer <MCP_AUTH_TOKEN>`.
 
+To allow an external cloud monitor to read incremental message pages from an explicit chat allowlist without exposing `/mcp`, set both `MCP_MONITOR_AUTH_TOKEN` (must differ from `MCP_AUTH_TOKEN`) and `MCP_MONITOR_SOURCES`. When both are configured, HTTP mode mounts `POST /monitor/changes`, returning sender-redacted messages after `after_id` without changing read status. See [the example configuration](.env.example).
+
 ### Docker and Render Free
 
 Generate a dedicated cloud session and Bearer token locally, place them in a local gitignored env file (such as `.env.docker`), and run the single-worker container:

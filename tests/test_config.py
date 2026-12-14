@@ -77,6 +77,38 @@ class ConfigTest(unittest.TestCase):
             with self.subTest(name=name, value=value), self.assertRaises(ValueError):
                 load_server_config([], {**base, name: value})
 
+    def test_monitor_config_disabled_by_default_and_validated(self):
+        base = {"MCP_TRANSPORT": "streamable-http", "MCP_AUTH_TOKEN": VALID_TOKEN}
+        cfg = load_server_config([], base)
+        self.assertIsNone(cfg.http.monitor)
+
+        other_token = "b" * 32
+        sources_json = '{"source_a": {"chat_id": -1001234567890, "version": "v1"}}'
+        cfg_enabled = load_server_config(
+            [],
+            {**base, "MCP_MONITOR_AUTH_TOKEN": other_token, "MCP_MONITOR_SOURCES": sources_json},
+        )
+        self.assertIsNotNone(cfg_enabled.http.monitor)
+        self.assertEqual(cfg_enabled.http.monitor.sources["source_a"].chat_id, -1001234567890)
+        self.assertEqual(cfg_enabled.http.monitor.sources["source_a"].source_version, "v1")
+
+        # Half-configured fails closed
+        with self.assertRaises(ValueError):
+            load_server_config([], {**base, "MCP_MONITOR_AUTH_TOKEN": other_token})
+        with self.assertRaises(ValueError):
+            load_server_config([], {**base, "MCP_MONITOR_SOURCES": sources_json})
+
+        # Same token as MCP_AUTH_TOKEN rejected
+        with self.assertRaisesRegex(ValueError, "must differ"):
+            load_server_config([], {**base, "MCP_MONITOR_AUTH_TOKEN": VALID_TOKEN, "MCP_MONITOR_SOURCES": sources_json})
+
+        # General topic_id=1 rejected
+        with self.assertRaises(ValueError):
+            load_server_config(
+                [],
+                {**base, "MCP_MONITOR_AUTH_TOKEN": other_token, "MCP_MONITOR_SOURCES": '{"s": {"chat_id": -1001, "topic_id": 1}}'},
+            )
+
 
 if __name__ == "__main__":
     unittest.main()

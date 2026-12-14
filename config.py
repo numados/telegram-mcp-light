@@ -3,7 +3,10 @@
 from __future__ import annotations
 
 import argparse
+import hmac
+import json
 import os
+import re
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Iterable, Literal, Mapping, Sequence
@@ -13,6 +16,7 @@ DEFAULT_SESSION_PATH = str(
     Path.home() / ".config" / "telegram-mcp-light" / "session"
 )
 MIN_AUTH_TOKEN_LENGTH = 32
+_ALIAS_PATTERN = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
 
 
 @dataclass(frozen=True)
@@ -47,6 +51,25 @@ class TransferLimits:
 
 
 @dataclass(frozen=True)
+class MonitorSourceBinding:
+    alias: str
+    chat_id: int
+    topic_id: int | None = None
+    include_location: bool = True
+    include_media: bool = True
+    include_replies: bool = True
+    source_version: str = "1"
+
+
+@dataclass(frozen=True)
+class MonitorHttpConfig:
+    auth_token: str
+    sources: dict[str, MonitorSourceBinding]
+    max_limit: int = 50
+    max_response_bytes: int = 120_000
+
+
+@dataclass(frozen=True)
 class HttpConfig:
     host: str
     port: int
@@ -59,6 +82,7 @@ class HttpConfig:
     max_digest_sources: int
     max_messages_limit: int
     max_response_chars: int
+    monitor: MonitorHttpConfig | None = None
 
 
 @dataclass(frozen=True)
@@ -176,6 +200,96 @@ def _env_bool(env: Mapping[str, str], name: str, default: bool = False) -> bool:
     raise ValueError(f"{name} must be one of: 1, 0, true, false, yes, no.")
 
 
+def _validate_ascii_token(raw: str | None, name: str) -> str:
+    token = (raw or "").strip()
+    if not token:
+        raise ValueError(
+            f"{name} is required in HTTP mode. Generate one with: "
+            "python -c \"import secrets; print(secrets.token_urlsafe(32))\""
+        )
+    try:
+        token.encode("ascii")
+    except UnicodeEncodeError as exc:
+        raise ValueError(f"{name} must contain only ASCII characters.") from exc
+    if len(token) < MIN_AUTH_TOKEN_LENGTH:
+        raise ValueError(
+            f"{name} must be at least {MIN_AUTH_TOKEN_LENGTH} characters long. "
+            "Generate one with: python -c \"import secrets; print(secrets.token_urlsafe(32))\""
+        )
+    return token
+
+
+def _parse_monitor_sources(raw: str) -> dict[str, MonitorSourceBinding]:
+    try:
+        parsed = json.loads(raw)
+    except json.JSONDecodeError as exc:
+        raise ValueError("MCP_MONITOR_SOURCES must be valid JSON.") from exc
+    if not isinstance(parsed, dict) or not parsed:
+        raise ValueError("MCP_MONITOR_SOURCES must be a non-empty JSON object.")
+
+    sources: dict[str, MonitorSourceBinding] = {}
+    for alias, entry in parsed.items():
+        if not isinstance(alias, str) or not _ALIAS_PATTERN.match(alias):
+            raise ValueError(f"Invalid monitor source alias: {alias!r}")
+        if not isinstance(entry, dict):
+            raise ValueError(f"Monitor source {alias!r} must be a JSON object.")
+        chat_id = entry.get("chat_id")
+        if isinstance(chat_id, bool) or not isinstance(chat_id, int) or chat_id == 0:
+            raise ValueError(f"Monitor source {alias!r} requires a non-zero integer chat_id.")
+        topic_id = entry.get("topic_id")
+        if topic_id is not None:
+            if isinstance(topic_id, bool) or not isinstance(topic_id, int) or topic_id <= 1:
+                raise ValueError(
+                    f"Monitor source {alias!r} topic_id must be an integer >= 2 (General topic cannot be isolated)."
+                )
+        flags: dict[str, bool] = {}
+        for flag in ("include_location", "include_media", "include_replies"):
+            val = entry.get(flag, True)
+            if not isinstance(val, bool):
+                raise ValueError(f"Monitor source {alias!r} {flag} must be a boolean.")
+            flags[flag] = val
+        version = entry.get("version", "1")
+        if not isinstance(version, str) or not version.strip() or len(version.strip()) > 64:
+            raise ValueError(f"Monitor source {alias!r} version must be a non-empty string (<= 64 chars).")
+        sources[alias] = MonitorSourceBinding(
+            alias=alias,
+            chat_id=chat_id,
+            topic_id=topic_id,
+            include_location=flags["include_location"],
+            include_media=flags["include_media"],
+            include_replies=flags["include_replies"],
+            source_version=version.strip(),
+        )
+    return sources
+
+
+def _load_monitor_config(
+    values: Mapping[str, str], mcp_auth_token: str
+) -> MonitorHttpConfig | None:
+    raw_token = values.get("MCP_MONITOR_AUTH_TOKEN", "").strip()
+    raw_sources = values.get("MCP_MONITOR_SOURCES", "").strip()
+    if not raw_token and not raw_sources:
+        return None
+    if not raw_token or not raw_sources:
+        raise ValueError(
+            "Both MCP_MONITOR_AUTH_TOKEN and MCP_MONITOR_SOURCES must be set to enable /monitor/changes."
+        )
+    token = _validate_ascii_token(raw_token, "MCP_MONITOR_AUTH_TOKEN")
+    if hmac.compare_digest(token.encode("ascii"), mcp_auth_token.encode("ascii")):
+        raise ValueError("MCP_MONITOR_AUTH_TOKEN must differ from MCP_AUTH_TOKEN.")
+    sources = _parse_monitor_sources(raw_sources)
+    max_limit = _env_int(values, "MCP_MONITOR_MAX_LIMIT", 50, minimum=1)
+    if max_limit > 200:
+        raise ValueError("MCP_MONITOR_MAX_LIMIT must be at most 200.")
+    max_response_bytes = _env_int(values, "MCP_MONITOR_MAX_RESPONSE_BYTES", 120_000, minimum=4096)
+    return MonitorHttpConfig(
+        auth_token=token,
+        sources=sources,
+        max_limit=max_limit,
+        max_response_bytes=max_response_bytes,
+    )
+
+
 def load_server_config(
     argv: Sequence[str] | None = None, env: Mapping[str, str] | None = None
 ) -> ServerConfig:
@@ -193,21 +307,8 @@ def load_server_config(
     if transport == "stdio":
         return ServerConfig(transport="stdio")
 
-    auth_token = values.get("MCP_AUTH_TOKEN", "").strip()
-    if not auth_token:
-        raise ValueError(
-            "MCP_AUTH_TOKEN is required in HTTP mode. Generate one with: "
-            "python -c \"import secrets; print(secrets.token_urlsafe(32))\""
-        )
-    try:
-        auth_token.encode("ascii")
-    except UnicodeEncodeError as exc:
-        raise ValueError("MCP_AUTH_TOKEN must contain only ASCII characters.") from exc
-    if len(auth_token) < MIN_AUTH_TOKEN_LENGTH:
-        raise ValueError(
-            f"MCP_AUTH_TOKEN must be at least {MIN_AUTH_TOKEN_LENGTH} characters long. "
-            "Generate one with: python -c \"import secrets; print(secrets.token_urlsafe(32))\""
-        )
+    auth_token = _validate_ascii_token(values.get("MCP_AUTH_TOKEN"), "MCP_AUTH_TOKEN")
+    monitor_config = _load_monitor_config(values, auth_token)
 
     host = args.host or values.get("HOST", "0.0.0.0").strip() or "0.0.0.0"
     raw_port = args.port if args.port is not None else values.get("PORT", "8000")
@@ -245,5 +346,6 @@ def load_server_config(
             max_digest_sources=_env_int(values, "MCP_MAX_DIGEST_SOURCES", 50, minimum=1),
             max_messages_limit=_env_int(values, "MCP_MAX_MESSAGES_LIMIT", 200, minimum=1),
             max_response_chars=_env_int(values, "MCP_MAX_RESPONSE_CHARS", 140000, minimum=0),
+            monitor=monitor_config,
         ),
     )
