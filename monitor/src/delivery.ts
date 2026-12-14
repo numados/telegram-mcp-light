@@ -49,7 +49,7 @@ export class TelegramBotApi implements BotApiClient {
       throw new Error("TELEGRAM_BOT_TOKEN is required.");
     }
     this.baseUrl = `https://api.telegram.org/bot${token}`;
-    this.fetchImpl = options.fetchImpl ?? fetch;
+    this.fetchImpl = options.fetchImpl ?? ((input, init) => fetch(input, init));
     this.timeoutMs = options.timeoutMs ?? 15_000;
   }
 

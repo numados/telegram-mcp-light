@@ -139,7 +139,7 @@ export class OpenAiCompatibleClient implements LlmClient {
     this.tariff = options.tariff;
     this.endpointUrl = `${options.baseUrl.replace(/\/+$/, "")}/chat/completions`;
     this.apiKey = options.apiKey;
-    this.fetchImpl = options.fetchImpl ?? fetch;
+    this.fetchImpl = options.fetchImpl ?? ((input, init) => fetch(input, init));
   }
 
   async completeJson(req: LlmRequest): Promise<LlmResponse> {

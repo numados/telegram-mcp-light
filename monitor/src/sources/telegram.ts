@@ -67,7 +67,7 @@ export class TelegramMonitorReader implements SourceReader {
     }
     this.endpointUrl = `${options.renderBaseUrl.replace(/\/+$/, "")}/monitor/changes`;
     this.authToken = options.authToken;
-    this.fetchImpl = options.fetchImpl ?? fetch;
+    this.fetchImpl = options.fetchImpl ?? ((input, init) => fetch(input, init));
     this.timeoutMs = options.timeoutMs ?? 25_000;
   }
 
