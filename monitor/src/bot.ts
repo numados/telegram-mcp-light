@@ -14,6 +14,7 @@ import {
   formatLocalDateTime,
   formatWindowsSummary,
   listNextRuns,
+  localDayStartMs,
 } from "./schedule.js";
 import { applyProfilePatch, proposeSettingsPatch } from "./settings.js";
 import type { MonitorStore } from "./state.js";
@@ -163,18 +164,21 @@ export async function handleTelegramUpdate(params: {
           await sendOwner("Мониторинг уже активен.", mainMenuKeyboard(true));
           return { authorized: true, duplicate: false, action: "already_active" };
         }
+        const dayStartMs = localDayStartMs(profile.schedule.timezone, nowMs);
+        const dayStartIso = new Date(dayStartMs).toISOString();
         profile = store.saveProfileVersion(
-          { ...profile, enabled: true },
+          { ...profile, enabled: true, resumeCutoffIso: dayStartIso },
           profile.version,
-          "Resumed via bot",
+          "Resumed via bot (current-day cutoff)",
           new Date(nowMs).toISOString(),
         );
         const nextAlarm = await params.onProfileSaved(profile);
         const nextStr = nextAlarm
           ? formatLocalDateTime(profile.schedule.timezone, nextAlarm)
           : "не запланирован";
+        const dayStartLocal = formatLocalDateTime(profile.schedule.timezone, dayStartMs);
         await sendOwner(
-          `▶️ Мониторинг возобновлён.\nСледующий запуск: <b>${escapeHtml(nextStr)}</b>`,
+          `▶️ Мониторинг возобновлён.\nПропущенные сообщения берутся только за текущий день (с <b>${escapeHtml(dayStartLocal)}</b>).\nСледующий запуск: <b>${escapeHtml(nextStr)}</b>`,
           mainMenuKeyboard(true),
         );
         return { authorized: true, duplicate: false, action: "resumed" };

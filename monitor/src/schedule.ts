@@ -384,6 +384,28 @@ export function listNextRuns(
   return runs;
 }
 
+/**
+ * Return the UTC epoch ms corresponding to 00:00 on the local calendar date of
+ * `utcMs` in `timezone` (DST-safe).
+ */
+export function localDayStartMs(timezone: string, utcMs: number): number {
+  if (!isValidTimezone(timezone)) {
+    throw new Error(`Invalid IANA timezone: ${timezone}`);
+  }
+  const local = getLocalParts(timezone, utcMs);
+  const boundary = resolveWindowBoundary(
+    timezone,
+    local.year,
+    local.month,
+    local.day,
+    0,
+  );
+  if (boundary === null) {
+    throw new Error(`Could not resolve local day start for ${timezone}`);
+  }
+  return boundary;
+}
+
 /** Format a UTC epoch ms in the schedule's local timezone as "YYYY-MM-DD HH:MM". */
 export function formatLocalDateTime(timezone: string, utcMs: number): string {
   const p = getLocalParts(timezone, utcMs);

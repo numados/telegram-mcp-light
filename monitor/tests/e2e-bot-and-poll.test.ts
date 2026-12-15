@@ -765,4 +765,134 @@ describe("End-to-end scheduled polling, working hours, and delivery recovery", (
       expect(store.getRunStatus(profile.id, null).lastError).toContain("AI_DATA_CONSENT");
     });
   });
+
+  it("after multi-day pause and /resume, skips previous days and catches up only today", async () => {
+    const id = testEnv.MONITOR_OWNER.newUniqueId();
+    const stub = testEnv.MONITOR_OWNER.get(id);
+
+    await runInDurableObject(stub, async (_instance, state) => {
+      const store = new MonitorStore(state.storage);
+      const bot = new RecordingBot();
+
+      let current = store.getOrCreateProfile(
+        createDefaultProfile(CHANNEL_ID, ["source_a"], "2027-06-15T00:00:00Z", {
+          timezone: "Etc/GMT-7",
+        }),
+      );
+      current = store.saveProfileVersion(
+        { ...current, enabled: false, provider: "rules" },
+        1,
+        "Paused on day 1",
+        "2027-06-15T05:00:00Z",
+      );
+      store.upsertCursor({
+        monitorId: current.id,
+        mode: "live",
+        alias: "source_a",
+        sourceVersion: "v1",
+        lastMessageId: 100,
+        lastPolledAtMs: Date.parse("2027-06-15T05:00:00Z"),
+      });
+
+      // Resume 3 days later on 2027-06-18 at 14:00 UTC+7 (07:00 UTC)
+      const resumeMs = Date.parse("2027-06-18T07:00:00Z");
+      const resumed = await handleTelegramUpdate({
+        store,
+        bot,
+        ownerId: OWNER_ID,
+        profile: current,
+        nextAlarmAtMs: null,
+        update: {
+          update_id: 901,
+          message: {
+            message_id: 901,
+            from: { id: OWNER_ID },
+            chat: { id: OWNER_ID, type: "private" },
+            text: "/resume",
+          },
+        },
+        nowMs: resumeMs,
+        onProfileSaved: async (updated) => {
+          current = updated;
+          return resumeMs + 600_000;
+        },
+        onRunPreview: async () => "",
+      });
+      expect(resumed.action).toBe("resumed");
+      // Cutoff must be 2027-06-18 00:00 UTC+7 == 2027-06-17T17:00:00.000Z
+      expect(current.resumeCutoffIso).toBe("2027-06-17T17:00:00.000Z");
+
+      const observedSince: Array<string | undefined> = [];
+      const reader: SourceReader = {
+        readHead: vi.fn(),
+        readChanges: vi.fn(async ({ sinceIso }) => {
+          observedSince.push(sinceIso);
+          return {
+            alias: "source_a",
+            source_version: "v1",
+            mode: "changes" as const,
+            items: [
+              // 2 days ago daytime -> must be skipped!
+              {
+                message_id: 101,
+                date: "2027-06-16T05:00:00+00:00",
+                text: "Старое перекрытие позавчера",
+                topic_id: null,
+                location: { latitude: 10.1, longitude: 20.1, venue_name: "Позавчера" },
+              },
+              // Yesterday daytime -> must be skipped!
+              {
+                message_id: 102,
+                date: "2027-06-17T08:00:00+00:00",
+                text: "Вчерашнее перекрытие",
+                topic_id: null,
+                location: { latitude: 10.2, longitude: 20.2, venue_name: "Вчера" },
+              },
+              // Today off-hours (06:50 UTC+7) -> skipped by pausePolicy!
+              {
+                message_id: 103,
+                date: "2027-06-17T23:50:00+00:00",
+                text: "Ночное перекрытие сегодня до 7 утра",
+                topic_id: null,
+                location: { latitude: 10.3, longitude: 20.3, venue_name: "Ночь" },
+              },
+              // Today daytime (11:00 UTC+7) -> MUST be caught up and sent!
+              {
+                message_id: 104,
+                date: "2027-06-18T04:00:00+00:00",
+                text: "Сегодня в 11:00 перекрыта полоса у моста",
+                topic_id: null,
+                location: { latitude: 10.4, longitude: 20.4, venue_name: "Сегодняшний мост" },
+              },
+            ],
+            scanned_through: 104,
+            has_more: false,
+            skipped_count: 0,
+          };
+        }),
+      };
+
+      const channelBot = new RecordingBot();
+      const pollOut = await runMonitorPoll({
+        store,
+        reader,
+        bot: channelBot,
+        llmClient: null,
+        profile: current,
+        mode: "live",
+        aiDataConsent: false,
+        nowMs: resumeMs + 600_000,
+      });
+
+      expect(observedSince).toEqual(["2027-06-17T17:00:00.000Z"]);
+      expect(pollOut.status).toBe("notified");
+      expect(pollOut.skippedOffHours).toBe(3);
+      expect(pollOut.analyzedCount).toBe(1);
+      expect(channelBot.sent).toHaveLength(1);
+      expect(channelBot.sent[0]!.text).toContain("Сегодняшний мост");
+      expect(channelBot.sent[0]!.text).not.toContain("Позавчера");
+      expect(channelBot.sent[0]!.text).not.toContain("Вчера");
+      expect(channelBot.sent[0]!.text).not.toContain("Ночь");
+    });
+  });
 });

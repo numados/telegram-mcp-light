@@ -64,6 +64,8 @@ export interface MonitorProfile {
   schedule: ScheduleConfig;
   format: FormatConfig;
   budget: BudgetConfig;
+  /** Optional UTC ISO floor set on /resume so only messages from the current local day are processed. */
+  resumeCutoffIso?: string | null;
   updatedAt: string;
 }
 

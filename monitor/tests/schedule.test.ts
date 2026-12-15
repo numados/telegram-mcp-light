@@ -4,6 +4,7 @@ import {
   formatLocalDateTime,
   isWithinWindow,
   listNextRuns,
+  localDayStartMs,
   nextScheduledRun,
   validateSchedule,
 } from "../src/schedule.js";
@@ -108,6 +109,11 @@ describe("UTC+7 active hours and boundaries", () => {
       endMs: Date.parse("2026-06-15T15:00:00Z"),
     });
     expect(currentWindowBounds(UTC_PLUS_7_SCHEDULE, Date.parse("2026-06-15T15:00:00Z"))).toBeNull();
+
+    // Local day start for 2026-06-15 02:30 UTC+7 (2026-06-14T19:30:00Z) is 2026-06-15 00:00 UTC+7 (2026-06-14T17:00:00Z)
+    const dayStart = localDayStartMs("Etc/GMT-7", Date.parse("2026-06-14T19:30:00Z"));
+    expect(new Date(dayStart).toISOString()).toBe("2026-06-14T17:00:00.000Z");
+    expect(formatLocalDateTime("Etc/GMT-7", dayStart)).toBe("2026-06-15 00:00");
   });
 
   it("handles DST spring-forward gap and fall-back without duplicate local ticks", () => {

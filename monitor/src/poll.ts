@@ -113,6 +113,11 @@ export async function runMonitorPoll(params: {
   const allFetched: SourceMessage[] = [];
   const sourceErrors: string[] = [];
   let initializedOnly = true;
+  const resumeCutoffMs =
+    profile.resumeCutoffIso && !Number.isNaN(Date.parse(profile.resumeCutoffIso))
+      ? Date.parse(profile.resumeCutoffIso)
+      : null;
+  const maxSkipPages = 20;
 
   try {
     for (const alias of profile.sourceAliases) {
@@ -136,7 +141,9 @@ export async function runMonitorPoll(params: {
         let afterId = existing.lastMessageId;
         let sourceVersion = existing.sourceVersion;
 
-        for (let pageIndex = 0; pageIndex < maxPages; pageIndex++) {
+        let contentPages = 0;
+        let skipPages = 0;
+        while (contentPages < maxPages && skipPages < maxSkipPages) {
           if (bounds && nowFn() >= bounds.endMs) {
             break;
           }
@@ -146,12 +153,18 @@ export async function runMonitorPoll(params: {
               afterId,
               limit: pageLimit,
               expectedSourceVersion: sourceVersion,
+              sinceIso: profile.resumeCutoffIso ?? undefined,
             });
             for (const wire of page.items) {
               allFetched.push(normalizeWireMessage(alias, wire));
             }
             afterId = Math.max(afterId, page.scanned_through);
             sourceVersion = page.source_version;
+            if (page.items.length === 0 && page.skipped_count > 0) {
+              skipPages += 1;
+            } else {
+              contentPages += 1;
+            }
             if (!page.has_more) break;
           } catch (err) {
             if (err instanceof SourceVersionMismatchError) {
@@ -205,21 +218,27 @@ export async function runMonitorPoll(params: {
       };
     }
 
-    // Apply pausePolicy: under "skip", drop messages posted outside working hours
-    // while preserving late-window messages (e.g. 21:55 inside [07:00, 22:00)).
-    let eligibleMessages: SourceMessage[] = allFetched;
+    // Apply resume cutoff (current local day only after /resume) and pausePolicy.
+    // Under "skip", drop messages outside working hours while preserving
+    // late-window messages (e.g. 21:55 inside [07:00, 22:00)) during uninterrupted runs.
+    let eligibleMessages: SourceMessage[] = [];
     let skippedOffHours = 0;
-    if (profile.schedule.pausePolicy === "skip") {
-      eligibleMessages = [];
-      for (const m of allFetched) {
-        if (m.dateIso && !Number.isNaN(Date.parse(m.dateIso))) {
-          if (!isWithinWindow(profile.schedule, Date.parse(m.dateIso))) {
-            skippedOffHours += 1;
-            continue;
-          }
+    for (const m of allFetched) {
+      const parsedMs = m.dateIso ? Date.parse(m.dateIso) : Number.NaN;
+      if (!Number.isNaN(parsedMs)) {
+        if (resumeCutoffMs !== null && parsedMs < resumeCutoffMs) {
+          skippedOffHours += 1;
+          continue;
         }
-        eligibleMessages.push(m);
+        if (
+          profile.schedule.pausePolicy === "skip" &&
+          !isWithinWindow(profile.schedule, parsedMs)
+        ) {
+          skippedOffHours += 1;
+          continue;
+        }
       }
+      eligibleMessages.push(m);
     }
 
     // Re-check active window right before starting external AI analysis
