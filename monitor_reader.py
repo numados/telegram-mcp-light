@@ -61,13 +61,14 @@ def _ensure_utc(dt: datetime) -> datetime:
     return dt.astimezone(timezone.utc)
 
 
-def _is_restricted_message(msg: Any) -> bool:
-    if getattr(msg, "noforwards", False):
-        return True
+def _is_restricted_message(msg: Any, *, allow_protected: bool = False) -> bool:
+    # Expiring / self-destructing content is ALWAYS skipped regardless of settings.
     if getattr(msg, "ttl_period", None):
         return True
     media = getattr(msg, "media", None)
     if media is not None and getattr(media, "ttl_seconds", None) is not None:
+        return True
+    if not allow_protected and getattr(msg, "noforwards", False):
         return True
     return False
 
@@ -174,7 +175,7 @@ async def _attach_replies(
                 continue
             if not _same_peer(msg, chat_peer_id):
                 continue
-            if _is_restricted_message(msg):
+            if _is_restricted_message(msg, allow_protected=binding.allow_protected):
                 continue
             if since_utc is not None and getattr(msg, "date", None) is not None:
                 if _ensure_utc(msg.date) < since_utc:
@@ -225,7 +226,7 @@ async def read_monitor_changes(
         raise ValueError("limit must be at least 1.")
 
     chat = await client.get_entity(binding.chat_id)
-    if getattr(chat, "noforwards", False):
+    if not binding.allow_protected and getattr(chat, "noforwards", False):
         raise PermissionError("Protected chat cannot be monitored.")
 
     chat_peer_id = utils.get_peer_id(chat)
@@ -274,7 +275,7 @@ async def read_monitor_changes(
             has_more = True
             break
 
-        if _is_restricted_message(msg):
+        if _is_restricted_message(msg, allow_protected=binding.allow_protected):
             skipped_count += 1
             raw_seen += 1
             scanned_through = msg_id

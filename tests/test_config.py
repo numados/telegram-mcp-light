@@ -105,6 +105,19 @@ class ConfigTest(unittest.TestCase):
         )
         self.assertTrue(cfg_ack.http.monitor.sources["a"].mark_read)
         self.assertFalse(cfg_ack.http.monitor.sources["b"].mark_read)
+        self.assertFalse(cfg_ack.http.monitor.sources["a"].allow_protected)
+
+        cfg_prot = load_server_config(
+            [],
+            {
+                **base,
+                "MCP_MONITOR_AUTH_TOKEN": other_token,
+                "MCP_MONITOR_ALLOW_PROTECTED": "1",
+                "MCP_MONITOR_SOURCES": '{"a":{"chat_id":-1001},"b":{"chat_id":-1002,"allow_protected":false}}',
+            },
+        )
+        self.assertTrue(cfg_prot.http.monitor.sources["a"].allow_protected)
+        self.assertFalse(cfg_prot.http.monitor.sources["b"].allow_protected)
 
         # Half-configured fails closed
         with self.assertRaises(ValueError):

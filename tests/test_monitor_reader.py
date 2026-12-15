@@ -166,6 +166,17 @@ class MonitorReaderTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(page["scanned_through"], 4)
         self.assertEqual(page["items"][0]["link"], f"https://t.me/c/{CHANNEL_RAW_ID}/4")
 
+        # When allow_protected=True, noforwards text is readable while TTL/expiring still skipped
+        allow_binding = MonitorSourceBinding(
+            alias="source_b", chat_id=CHAT_ID, allow_protected=True, source_version="v1"
+        )
+        prot_client = FakeTelethonClient(make_channel(noforwards=True), msgs)
+        prot_page = await read_monitor_changes(
+            prot_client, allow_binding, mode="changes", after_id=0, limit=10
+        )
+        self.assertEqual([m["message_id"] for m in prot_page["items"]], [1, 4])
+        self.assertEqual(prot_page["skipped_count"], 2)
+
     async def test_since_cutoff_skips_off_hours_and_paginates_past_limit(self):
         # 5 off-hours messages + 2 in-hours messages with limit=3
         cutoff = BASE_TIME + timedelta(hours=7)
