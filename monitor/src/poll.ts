@@ -111,6 +111,7 @@ export async function runMonitorPoll(params: {
     prevMessageId: number;
   }> = [];
   const allFetched: SourceMessage[] = [];
+  const sourceErrors: string[] = [];
   let initializedOnly = true;
 
   try {
@@ -118,56 +119,65 @@ export async function runMonitorPoll(params: {
       if (bounds && nowFn() >= bounds.endMs) {
         break;
       }
-      const existing = store.getCursor(profile.id, mode, alias);
-      if (!existing) {
-        const head = await reader.readHead(alias);
+      try {
+        const existing = store.getCursor(profile.id, mode, alias);
+        if (!existing) {
+          const head = await reader.readHead(alias);
+          newCursors.push({
+            alias,
+            sourceVersion: head.source_version,
+            lastMessageId: head.scanned_through,
+            prevMessageId: head.scanned_through,
+          });
+          continue;
+        }
+
+        initializedOnly = false;
+        let afterId = existing.lastMessageId;
+        let sourceVersion = existing.sourceVersion;
+
+        for (let pageIndex = 0; pageIndex < maxPages; pageIndex++) {
+          if (bounds && nowFn() >= bounds.endMs) {
+            break;
+          }
+          try {
+            const page = await reader.readChanges({
+              alias,
+              afterId,
+              limit: pageLimit,
+              expectedSourceVersion: sourceVersion,
+            });
+            for (const wire of page.items) {
+              allFetched.push(normalizeWireMessage(alias, wire));
+            }
+            afterId = Math.max(afterId, page.scanned_through);
+            sourceVersion = page.source_version;
+            if (!page.has_more) break;
+          } catch (err) {
+            if (err instanceof SourceVersionMismatchError) {
+              // Fail closed: do NOT silently skip messages by resetting cursor to head.
+              throw new Error(
+                `Source '${alias}' version changed to '${err.currentSourceVersion}'. Verify binding and run /reset_source ${alias} to re-initialize cursor.`,
+              );
+            }
+            throw err;
+          }
+        }
+
         newCursors.push({
           alias,
-          sourceVersion: head.source_version,
-          lastMessageId: head.scanned_through,
-          prevMessageId: head.scanned_through,
+          sourceVersion,
+          lastMessageId: afterId,
+          prevMessageId: existing.lastMessageId,
         });
-        continue;
+      } catch (sourceErr) {
+        const detail = sourceErr instanceof Error ? sourceErr.message : String(sourceErr);
+        sourceErrors.push(`${alias}: ${detail}`);
       }
+    }
 
-      initializedOnly = false;
-      let afterId = existing.lastMessageId;
-      let sourceVersion = existing.sourceVersion;
-
-      for (let pageIndex = 0; pageIndex < maxPages; pageIndex++) {
-        if (bounds && nowFn() >= bounds.endMs) {
-          break;
-        }
-        try {
-          const page = await reader.readChanges({
-            alias,
-            afterId,
-            limit: pageLimit,
-            expectedSourceVersion: sourceVersion,
-          });
-          for (const wire of page.items) {
-            allFetched.push(normalizeWireMessage(alias, wire));
-          }
-          afterId = Math.max(afterId, page.scanned_through);
-          sourceVersion = page.source_version;
-          if (!page.has_more) break;
-        } catch (err) {
-          if (err instanceof SourceVersionMismatchError) {
-            // Fail closed: do NOT silently skip messages by resetting cursor to head.
-            throw new Error(
-              `Source '${alias}' version changed to '${err.currentSourceVersion}'. Verify binding and run /reset_source ${alias} to re-initialize cursor.`,
-            );
-          }
-          throw err;
-        }
-      }
-
-      newCursors.push({
-        alias,
-        sourceVersion,
-        lastMessageId: afterId,
-        prevMessageId: existing.lastMessageId,
-      });
+    if (newCursors.length === 0 && sourceErrors.length > 0) {
+      throw new Error(sourceErrors.join("; "));
     }
 
     if (initializedOnly && allFetched.length === 0) {
@@ -180,6 +190,9 @@ export async function runMonitorPoll(params: {
         messagesProcessedDelta: 0,
         nowMs,
       });
+      if (mode === "live" && sourceErrors.length > 0) {
+        store.recordRunError(profile.id, sourceErrors.join("; "), nowMs);
+      }
       return {
         status: "initialized",
         fetchedCount: 0,
@@ -188,6 +201,7 @@ export async function runMonitorPoll(params: {
         eventsCount: 0,
         tipsCount: 0,
         previewHtml: null,
+        error: sourceErrors.length > 0 ? sourceErrors.join("; ") : undefined,
       };
     }
 
@@ -348,6 +362,10 @@ export async function runMonitorPoll(params: {
       }
     }
 
+    if (mode === "live" && sourceErrors.length > 0) {
+      store.recordRunError(profile.id, sourceErrors.join("; "), nowMs);
+    }
+
     return {
       status: mode === "dry_run" ? "preview" : digestHtml ? "notified" : "noop",
       fetchedCount: allFetched.length,
@@ -357,6 +375,7 @@ export async function runMonitorPoll(params: {
       tipsCount: analysis.tips.length,
       previewHtml: digestHtml,
       delivery,
+      error: sourceErrors.length > 0 ? sourceErrors.join("; ") : undefined,
     };
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);

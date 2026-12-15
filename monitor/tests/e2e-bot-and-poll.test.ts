@@ -643,6 +643,59 @@ describe("End-to-end scheduled polling, working hours, and delivery recovery", (
         maxId: 102,
         expectedSourceVersion: "v1",
       });
+
+      // 5. One failing source (e.g. 403 protected chat) does not block another healthy source
+      const multiProfile = { ...profile, sourceAliases: ["source_a", "source_b"] };
+      const partialReader: SourceReader = {
+        readHead: vi.fn(async (alias: string) => {
+          if (alias === "source_b") throw new Error("403 Protected chat");
+          return {
+            alias,
+            source_version: "v1",
+            mode: "head" as const,
+            items: [],
+            scanned_through: 102,
+            has_more: false,
+            skipped_count: 0,
+          };
+        }),
+        readChanges: vi.fn(async ({ alias }) => {
+          if (alias === "source_b") throw new Error("403 Protected chat");
+          return {
+            alias,
+            source_version: "v1",
+            mode: "changes" as const,
+            items: [
+              {
+                message_id: 103,
+                date: "2027-06-15T05:35:00+00:00",
+                text: "Северный мост: перекрытие полосы",
+                topic_id: null,
+                location: { latitude: 10.12, longitude: 20.56 },
+              },
+            ],
+            scanned_through: 103,
+            has_more: false,
+            skipped_count: 0,
+          };
+        }),
+      };
+      const botPartial = new RecordingBot();
+      const partialOut = await runMonitorPoll({
+        store,
+        reader: partialReader,
+        bot: botPartial,
+        llmClient: null,
+        profile: multiProfile,
+        mode: "live",
+        aiDataConsent: false,
+        nowMs: Date.parse("2027-06-15T05:40:00Z"),
+      });
+      expect(partialOut.status).toBe("notified");
+      expect(partialOut.error).toContain("source_b");
+      expect(botPartial.sent).toHaveLength(1);
+      expect(store.getCursor(profile.id, "live", "source_a")?.lastMessageId).toBe(103);
+      expect(store.getRunStatus(profile.id, null).lastError).toContain("source_b");
     });
   });
 

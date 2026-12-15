@@ -102,11 +102,15 @@ export class MonitorOwnerDO extends DurableObject<MonitorEnv> {
         timezone: this.env.MONITOR_TIMEZONE?.trim() || "UTC",
       }),
     );
-    // Operator-controlled budget ceilings from Worker env always govern paid calls
+    // Operator-controlled infrastructure bindings (sources, destination, budgets)
+    // always reflect current Worker env so redeploying --var takes effect immediately.
     const envDaily = this.parseNonNegativeUsd(this.env.MONITOR_DAILY_BUDGET_USD);
     const envMonthly = this.parseNonNegativeUsd(this.env.MONITOR_MONTHLY_BUDGET_USD);
+    const envAliases = this.parseAliases();
     return {
       ...stored,
+      sourceAliases: envAliases.length > 0 ? envAliases : stored.sourceAliases,
+      destinationChatId: dest !== 0 ? dest : stored.destinationChatId,
       budget: {
         dailyUsd: envDaily > 0 ? envDaily : stored.budget.dailyUsd,
         monthlyUsd: envMonthly > 0 ? envMonthly : stored.budget.monthlyUsd,
