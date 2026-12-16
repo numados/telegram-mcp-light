@@ -34,4 +34,4 @@ Non-secret defaults live in `wrangler.jsonc`. Secrets are set via `wrangler secr
 - Monitoring starts **paused** (`enabled: false`) until resumed via the owner bot (`/resume`).
 - Working hours default to `07:00–22:00` in `MONITOR_TIMEZONE` (`UTC` by default, configurable to any IANA zone), every 10 minutes, skipping off-hours messages (`pausePolicy: skip`).
 - DeepSeek daily/monthly budgets default to `0` USD; no automatic fallback from free GLM to paid DeepSeek.
-- Only code generates Google Maps links (from verified coordinates) and Telegram message links.
+- Only code generates Google Maps and Apple Maps links (from verified coordinates) and Telegram message links.

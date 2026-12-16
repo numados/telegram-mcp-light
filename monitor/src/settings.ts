@@ -171,11 +171,11 @@ export function proposeSettingsPatch(
   if (/без карт|убер[а-яё]* карт/i.test(text)) {
     fmt.includeGoogleMaps = false;
     fmtChanged = true;
-    diffLines.push("Google Maps: выкл");
+    diffLines.push("Карты (Google / Apple): выкл");
   } else if (/с картами|добав[а-яё]* карт/i.test(text)) {
     fmt.includeGoogleMaps = true;
     fmtChanged = true;
-    diffLines.push("Google Maps: вкл");
+    diffLines.push("Карты (Google / Apple): вкл");
   }
 
   const maxCharsMatch = /(?:максимум|до|max)\s+(\d{3,4})\s*(?:символ|знак|char)/i.exec(text);

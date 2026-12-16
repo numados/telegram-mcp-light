@@ -9,7 +9,11 @@ import {
   validateModelJson,
 } from "../src/analysis.js";
 import { BudgetExceededError, BudgetLedger } from "../src/budget.js";
-import { renderDigestHtml } from "../src/formatter.js";
+import {
+  buildAppleMapsUrl,
+  buildGoogleMapsUrl,
+  renderDigestHtml,
+} from "../src/formatter.js";
 import {
   DEFAULT_TARIFFS,
   OpenAiCompatibleClient,
@@ -29,7 +33,7 @@ function scenario(id: string) {
 }
 
 describe("analysis validation and formatting", () => {
-  it("strips injected URLs and renders only verified Google Maps and source links", () => {
+  it("strips injected URLs and renders only verified Google Maps, Apple Maps, and source links", () => {
     const s = scenario("24-prompt-injection-url");
     const raw = JSON.stringify({
       noop: false,
@@ -74,6 +78,10 @@ describe("analysis validation and formatting", () => {
     expect(stripped).toContain("10.12");
     expect(html).toContain("&lt;script&gt;");
     expect(html).toContain("https://www.google.com/maps?q=10.510000,20.910000");
+    expect(html).toContain(
+      'href="https://maps.apple.com/?ll=10.510000,20.910000&amp;q=10.510000,20.910000"',
+    );
+    expect(html).toContain(">Apple Maps</a>");
     expect(html).toContain("https://t.me/c/1000001/2401");
     expect(html).toContain("12:10"); // UTC+7
   });
@@ -143,6 +151,66 @@ describe("analysis validation and formatting", () => {
       },
     ]);
     expect(resolved.events[0]?.action).toBe("resolve_event");
+  });
+
+  it("validates coordinates for map URLs and respects emoji and maps format toggles", () => {
+    expect(buildGoogleMapsUrl(10.51, 20.91)).toBe(
+      "https://www.google.com/maps?q=10.510000,20.910000",
+    );
+    expect(buildAppleMapsUrl(10.51, 20.91)).toBe(
+      "https://maps.apple.com/?ll=10.510000,20.910000&q=10.510000,20.910000",
+    );
+
+    for (const [lat, lng] of [
+      [Number.NaN, 20],
+      [10, Number.POSITIVE_INFINITY],
+      [91, 20],
+      [10, -181],
+    ] as const) {
+      expect(buildGoogleMapsUrl(lat, lng)).toBeNull();
+      expect(buildAppleMapsUrl(lat, lng)).toBeNull();
+    }
+
+    const s = scenario("01-report-geo");
+    const analysis = analyzeWithRules(s.messages, []);
+
+    const baseProfile = createDefaultProfile(-100111, ["source_a"], undefined, {
+      timezone: "Etc/GMT-7",
+    });
+    const noEmojiProfile = {
+      ...baseProfile,
+      format: {
+        ...baseProfile.format,
+        includeEmoji: false,
+      },
+    };
+    const noEmojiHtml = renderDigestHtml({
+      profile: noEmojiProfile,
+      analysis,
+      messages: s.messages,
+      nowMs: Date.parse("2026-06-15T05:10:00Z"),
+    })!;
+    expect(noEmojiHtml).toContain(
+      '<a href="https://www.google.com/maps?q=10.123400,20.567800">Google Maps</a> · <a href="https://maps.apple.com/?ll=10.123400,20.567800&amp;q=10.123400,20.567800">Apple Maps</a>',
+    );
+    expect(noEmojiHtml).not.toContain("📍");
+
+    const noMapsProfile = {
+      ...noEmojiProfile,
+      format: {
+        ...noEmojiProfile.format,
+        includeGoogleMaps: false,
+      },
+    };
+    const noMapsHtml = renderDigestHtml({
+      profile: noMapsProfile,
+      analysis,
+      messages: s.messages,
+      nowMs: Date.parse("2026-06-15T05:10:00Z"),
+    })!;
+    expect(noMapsHtml).not.toContain("google.com/maps");
+    expect(noMapsHtml).not.toContain("maps.apple.com");
+    expect(noMapsHtml).toContain("Источник");
   });
 });
 

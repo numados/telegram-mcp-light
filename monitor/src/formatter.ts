@@ -1,8 +1,8 @@
 /**
  * Deterministic Telegram HTML formatter for validated analysis results.
  *
- * Only code builds Google Maps URLs and Telegram message links from verified
- * source metadata; untrusted text is HTML-escaped.
+ * Only code builds Google Maps, Apple Maps, and Telegram message links from
+ * verified source metadata; untrusted text is HTML-escaped.
  */
 
 import { formatLocalTime } from "./schedule.js";
@@ -25,18 +25,30 @@ function refKey(ref: MessageRef): string {
   return `${ref.source}:${ref.messageId}`;
 }
 
+function isValidCoordinates(lat: number, lng: number): boolean {
+  return (
+    Number.isFinite(lat) &&
+    Number.isFinite(lng) &&
+    lat >= -90 &&
+    lat <= 90 &&
+    lng >= -180 &&
+    lng <= 180
+  );
+}
+
 export function buildGoogleMapsUrl(lat: number, lng: number): string | null {
-  if (
-    !Number.isFinite(lat) ||
-    !Number.isFinite(lng) ||
-    lat < -90 ||
-    lat > 90 ||
-    lng < -180 ||
-    lng > 180
-  ) {
+  if (!isValidCoordinates(lat, lng)) {
     return null;
   }
   return `https://www.google.com/maps?q=${lat.toFixed(6)},${lng.toFixed(6)}`;
+}
+
+export function buildAppleMapsUrl(lat: number, lng: number): string | null {
+  if (!isValidCoordinates(lat, lng)) {
+    return null;
+  }
+  const coords = `${lat.toFixed(6)},${lng.toFixed(6)}`;
+  return `https://maps.apple.com/?ll=${coords}&q=${coords}`;
 }
 
 function isSafeTelegramLink(url: string | undefined): url is string {
@@ -114,13 +126,22 @@ export function renderDigestHtml(params: {
       if (profile.format.includeGoogleMaps && ev.locationRef) {
         const locMsg = byRef.get(refKey(ev.locationRef));
         if (locMsg?.location) {
-          const mapsUrl = buildGoogleMapsUrl(
+          const googleMapsUrl = buildGoogleMapsUrl(
             locMsg.location.latitude,
             locMsg.location.longitude,
           );
-          if (mapsUrl) {
+          if (googleMapsUrl) {
             metaParts.push(
-              `<a href="${escapeHtml(mapsUrl)}">${emoji ? "📍 " : ""}Google Maps</a>`,
+              `<a href="${escapeHtml(googleMapsUrl)}">${emoji ? "📍 " : ""}Google Maps</a>`,
+            );
+          }
+          const appleMapsUrl = buildAppleMapsUrl(
+            locMsg.location.latitude,
+            locMsg.location.longitude,
+          );
+          if (appleMapsUrl) {
+            metaParts.push(
+              `<a href="${escapeHtml(appleMapsUrl)}">Apple Maps</a>`,
             );
           }
         }
